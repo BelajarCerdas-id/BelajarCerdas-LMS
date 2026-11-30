@@ -814,6 +814,16 @@ class StudentAssessmentExamController extends Controller
             $answerData = null;
         }
 
+        // MCQ: buka array satu elemen menjadi skalar sebelum dibandingkan dan
+        // disimpan, supaya baris MCQ baru tidak pernah menyimpan array.
+        // Array multi-elemen ambigu untuk MCQ tunggal -> simpan NULL (skor 0).
+        if (($question->tipe_soal ?? null) === 'MCQ' && is_array($answerData)) {
+            $answerData = count($answerData) === 1 ? reset($answerData) : null;
+            if (!is_scalar($answerData)) {
+                $answerData = null;
+            }
+        }
+
         $schoolAssessment = $assessment;
 
         $assessmentCategory = strtolower($schoolAssessment->assessment_category ?? '');

@@ -1365,13 +1365,26 @@ class AssessmentDebugController extends Controller
             if ($answerData !== null) {
                 switch ($question->tipe_soal) {
                     case 'MCQ':
+                        // Normalisasi: terima skalar atau array satu elemen. Array
+                        // multi-elemen ambigu untuk MCQ tunggal, jadi skor 0.
+                        $mcqAnswer = $answerData;
+                        if (is_array($mcqAnswer)) {
+                            $mcqAnswer = count($mcqAnswer) === 1 ? reset($mcqAnswer) : null;
+                        }
+                        $mcqAnswer = is_scalar($mcqAnswer) ? trim((string) $mcqAnswer) : null;
+
                         $correctOption = $question->LmsQuestionOption->firstWhere('is_correct', 1);
-                        if ($correctOption && (string)$answerData === (string)$correctOption->options_key) {
+                        if ($mcqAnswer !== null && $mcqAnswer !== '' && $correctOption
+                            && $mcqAnswer === trim((string) $correctOption->options_key)) {
                             $score = $isRemedial ? $scorePerQuestion : $schoolQuestion->question_weight;
                         }
                         break;
 
                     case 'MCMA':
+                        // Skalar diperlakukan sebagai daftar satu elemen.
+                        if (!is_array($answerData)) {
+                            $answerData = [$answerData];
+                        }
                         if (is_array($answerData)) {
                             $correctOptions = $question->LmsQuestionOption
                                 ->where('is_correct', 1)
@@ -1417,6 +1430,11 @@ class AssessmentDebugController extends Controller
                         break;
 
                     case 'PG_KOMPLEKS':
+                        // Hanya array yang bisa dibandingkan; jangan ksort() non-array.
+                        if (!is_array($answerData)) {
+                            break;
+                        }
+
                         $correctAnswers = $question->LmsQuestionOption
                             ->filter(function ($opt) {
                                 return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
