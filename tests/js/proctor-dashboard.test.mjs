@@ -689,6 +689,168 @@ test('a heartbeat event updates the last-active cell without a snapshot', async 
     assert.equal(s.elements['proctor-cards'].children[0], view, 'the tick never re-renders the table');
 });
 
+// ---- presence: socket frames only rewrite the last-active cell, never the table ----
+
+test('a presence online event shows Online without a toast, blink or snapshot', async () => {
+    const now = Date.parse('2026-12-01T10:00:00Z');
+    const s = createSandbox([{ ...ROW, last_heartbeat_at: new Date(now - 5000).toISOString() }], '#ujian-9', { now });
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+    const before = s.fetchedUrls.length;
+    const view = s.elements['proctor-cards'].children[0];
+    const className = rowFor(s, ROW.key).className;
+
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: true, at: new Date(now).toISOString() }));
+
+    const row = rowFor(s, ROW.key);
+    assert.equal(row.children[3].textContent, 'Online', 'the cell reads Online');
+    assert.equal(row.children[3].title, new Date(now - 5000).toLocaleString('id-ID'), 'the tooltip keeps the absolute last-active time');
+    assert.equal(row.className, className, 'presence never blinks the row');
+    assert.equal(toastsOf(s).length, 0, 'presence is not a toast');
+    assert.equal(s.fetchedUrls.length, before, 'no snapshot for presence');
+    assert.equal(s.elements['proctor-cards'].children[0], view, 'the table is not rebuilt');
+
+    s.runHeartbeatTick();
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, 'Online', 'the 1 s tick keeps Online');
+});
+
+test('a presence offline event falls back to the relative last-active label', async () => {
+    const now = Date.parse('2026-12-01T10:00:00Z');
+    const s = createSandbox([{ ...ROW, last_heartbeat_at: new Date(now - 5000).toISOString() }], '#ujian-9', { now });
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: true, at: new Date(now).toISOString() }));
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, 'Online');
+
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: false, at: new Date(now).toISOString() }));
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, '5 dtk lalu', 'disconnected: back to the relative label');
+    assert.equal(toastsOf(s).length, 0, 'still no toast');
+});
+
+test('a presence_snapshot marks only the listed attempts online and keeps the table node', async () => {
+    const rows = [
+        { ...ROW, last_heartbeat_at: '2026-11-21T10:00:00Z' },
+        { ...ROW, key: '9:2', user_id: 2, attempt_id: 2, student_name: 'Sari', last_heartbeat_at: '2026-11-21T10:00:00Z' },
+    ];
+    const s = createSandbox(rows, '#ujian-9');
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+    const before = s.fetchedUrls.length;
+    const view = s.elements['proctor-cards'].children[0];
+
+    s.sockets[0].onmessage(event({ type: 'presence_snapshot', online: [{ attempt_id: 2, assessment_id: 9 }] }));
+
+    assert.equal(rowFor(s, '9:2').children[3].textContent, 'Online', 'the listed attempt is online');
+    assert.notEqual(rowFor(s, '9:1').children[3].textContent, 'Online', 'an unlisted attempt is not online');
+    assert.equal(s.elements['proctor-cards'].children[0], view, 'only the cells are rewritten, not the table');
+    assert.equal(toastsOf(s).length, 0, 'a snapshot of presence never toasts');
+    assert.equal(s.fetchedUrls.length, before, 'and never triggers a data snapshot');
+});
+
+test('presence for an attempt not in the table is ignored', async () => {
+    const s = createSandbox([ROW]);
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+    const before = s.fetchedUrls.length;
+
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 999, assessment_id: 161, online: true, at: '2026-12-01T10:00:00Z' }));
+
+    assert.equal(s.fetchedUrls.length, before, 'an unknown attempt does not force a snapshot');
+    assert.equal(toastsOf(s).length, 0, 'and does not toast');
+});
+
+test('live presence survives the 30 s snapshot merge', async () => {
+    const row = { ...ROW };
+    const s = createSandbox([row], '#ujian-9');
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: true, at: '2026-12-01T10:00:00Z' }));
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, 'Online');
+
+    row.count = 3; // a changed snapshot really re-applies the rows
+    s.sockets[0].onmessage(event({ type: 'resync' }));
+    s.advance(600);
+    await settle();
+
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, 'Online', 'the merge keeps live presence instead of the relative label');
+});
+
+test('a presence_snapshot that arrives before the rows exist still marks them Online', async () => {
+    const now = Date.parse('2026-12-01T10:00:00Z');
+    const s = createSandbox([{ ...ROW, last_heartbeat_at: new Date(now - 5000).toISOString() }], '#ujian-9', { now });
+    await s.flush(); // the socket exists but onopen has not run, so no snapshot load started
+
+    // The Rust service emits presence right after open; onopen only starts the async loadSnapshot,
+    // so the frame is handled while `students` is still empty.
+    s.sockets[0].onopen();
+    s.sockets[0].onmessage(event({ type: 'presence_snapshot', online: [{ attempt_id: 1, assessment_id: 9 }] }));
+    assert.ok(!rowFor(s, ROW.key), 'no rows yet when the frame lands');
+
+    await s.flush(); // the snapshot fetch resolves and builds the rows
+
+    const row = rowFor(s, ROW.key);
+    assert.ok(row, 'row rendered after the frame');
+    assert.equal(row.children[3].textContent, 'Online', 'the pre-row snapshot still applies to the new row');
+    assert.notEqual(row.children[3].textContent, '5 dtk lalu', 'not the relative last-active label');
+
+    s.runHeartbeatTick();
+    assert.equal(rowFor(s, ROW.key).children[3].textContent, 'Online', 'the 1 s tick keeps Online');
+});
+
+test('an offline presence removes the attempt from the set, so a later snapshot-created row is not Online', async () => {
+    const now = Date.parse('2026-12-01T10:00:00Z');
+    const at = new Date(now).toISOString();
+    const students = [{ ...ROW, last_heartbeat_at: new Date(now - 5000).toISOString() }];
+
+    // control: online alone leaves the attempt in the set for the row that arrives later
+    const stay = createSandbox(students, '#ujian-9', { now });
+    await stay.flush();
+    stay.sockets[0].onopen();
+    stay.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: true, at }));
+    await stay.flush();
+    assert.equal(rowFor(stay, ROW.key).children[3].textContent, 'Online', 'a connected attempt is Online once its row exists');
+
+    const s = createSandbox(students, '#ujian-9', { now });
+    await s.flush();
+    s.sockets[0].onopen();
+    // both frames land before the rows exist: the disconnect must win over the connect
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: true, at }));
+    s.sockets[0].onmessage(event({ type: 'presence', attempt_id: 1, assessment_id: 9, online: false, at }));
+    await s.flush();
+
+    const row = rowFor(s, ROW.key);
+    assert.ok(row, 'row rendered after the frames');
+    assert.equal(row.children[3].textContent, '5 dtk lalu', 'the attempt was removed from the online set');
+    assert.notEqual(row.children[3].textContent, 'Online');
+});
+
+test('a second presence_snapshot clears attempts missing from the new list', async () => {
+    const rows = [
+        { ...ROW, last_heartbeat_at: '2026-11-21T10:00:00Z' },
+        { ...ROW, key: '9:2', user_id: 2, attempt_id: 2, student_name: 'Sari', last_heartbeat_at: '2026-11-21T10:00:00Z' },
+    ];
+    const s = createSandbox(rows, '#ujian-9');
+    await s.flush();
+    s.sockets[0].onopen();
+    await s.flush();
+
+    s.sockets[0].onmessage(event({ type: 'presence_snapshot', online: [{ attempt_id: 1, assessment_id: 9 }, { attempt_id: 2, assessment_id: 9 }] }));
+    assert.equal(rowFor(s, '9:1').children[3].textContent, 'Online');
+    assert.equal(rowFor(s, '9:2').children[3].textContent, 'Online');
+
+    // attempt 1 drops off: the set is replaced, not merged
+    s.sockets[0].onmessage(event({ type: 'presence_snapshot', online: [{ attempt_id: 2, assessment_id: 9 }] }));
+    assert.notEqual(rowFor(s, '9:1').children[3].textContent, 'Online', 'an attempt missing from the new frame goes offline');
+    assert.equal(rowFor(s, '9:2').children[3].textContent, 'Online');
+});
+
 test('the all-schools view connects over the socket like every other view', async () => {
     const s = createSandbox([ROW], '', { page: { schoolName: 'semua', schoolId: '0' } });
     await s.flush();

@@ -1,9 +1,10 @@
 mod token;
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +28,9 @@ use token::{Claims, Secret};
 
 const CHANNEL: &str = "proctor:events";
 const PING_EVERY: Duration = Duration::from_secs(25);
+// Proctors periodically re-receive the presence snapshot: a lagged broadcast
+// (or a dropped frame) would otherwise leave a stale "online" on the dashboard.
+const PRESENCE_EVERY: Duration = Duration::from_secs(60);
 const MAX_FRAME_BYTES: usize = 4096;
 // tungstenite defaults to 128 KiB per socket; frames here are tiny.
 const SOCKET_BUFFER_BYTES: usize = 8 * 1024;
@@ -64,6 +68,7 @@ struct AppState {
     events: broadcast::Sender<Arc<Event>>,
     connections: Arc<AtomicUsize>,
     max_connections: usize,
+    presence: Arc<Mutex<HashMap<i64, PresenceEntry>>>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         events,
         connections: Arc::new(AtomicUsize::new(0)),
         max_connections,
+        presence: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -156,7 +162,7 @@ async fn ws_handler(
         .write_buffer_size(SOCKET_BUFFER_BYTES)
         .on_failed_upgrade(|e| warn!("ws handshake failed: {e}"))
         .on_upgrade(move |socket| async move {
-            serve(socket, claims, rx).await;
+            serve(socket, claims, rx, state).await;
             // session over: release the reserved slot
             drop(slot);
         })
@@ -191,9 +197,121 @@ impl Drop for ConnSlot {
     }
 }
 
-async fn serve(socket: WebSocket, claims: Claims, mut rx: broadcast::Receiver<Arc<Event>>) {
+/// Live presence of connected student clients, keyed by attempt id.
+///
+/// Presence is advisory: it only tells proctors whether a student's socket is
+/// attached right now. Every mutation happens under the (short) mutex and the
+/// resulting event is broadcast after the lock is released — the mutex is
+/// never held across an `.await`.
+struct PresenceEntry {
+    assessment_id: Option<i64>,
+    connections: usize,
+}
+
+type PresenceMap = Arc<Mutex<HashMap<i64, PresenceEntry>>>;
+
+fn presence_event(attempt_id: i64, assessment_id: Option<i64>, online: bool, at: u64) -> Event {
+    let raw = serde_json::json!({
+        "type": "presence",
+        "attempt_id": attempt_id,
+        "assessment_id": assessment_id,
+        "online": online,
+        "at": at,
+    })
+    .to_string();
+    Event { attempt_id: Some(attempt_id), assessment_id, user_id: None, school_id: None, students_only: false, raw }
+}
+
+/// Register one student connection. Returns the `online` event only for the
+/// first connection of that attempt (duplicate sockets stay silent).
+fn presence_register(map: &Mutex<HashMap<i64, PresenceEntry>>, attempt_id: i64, assessment_id: Option<i64>) -> Option<Event> {
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let at = now_unix();
+    let entry = guard
+        .entry(attempt_id)
+        .or_insert(PresenceEntry { assessment_id, connections: 0 });
+    // an attempt can switch exam only across a reconnect; keep the newest
+    if assessment_id.is_some() {
+        entry.assessment_id = assessment_id;
+    }
+    entry.connections += 1;
+    if entry.connections == 1 {
+        Some(presence_event(attempt_id, entry.assessment_id, true, at))
+    } else {
+        None
+    }
+}
+
+/// Release one student connection. Returns the `offline` event only when the
+/// last connection of that attempt goes away; the entry is removed then.
+fn presence_unregister(map: &Mutex<HashMap<i64, PresenceEntry>>, attempt_id: i64) -> Option<Event> {
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.get_mut(&attempt_id)?;
+    if entry.connections > 1 {
+        entry.connections -= 1;
+        return None;
+    }
+    let entry = guard.remove(&attempt_id)?;
+    Some(presence_event(attempt_id, entry.assessment_id, false, now_unix()))
+}
+
+/// One-frame snapshot for a proctor that just connected: every online attempt
+/// its claims cover, so a dashboard opened after the students still renders.
+fn presence_snapshot(map: &Mutex<HashMap<i64, PresenceEntry>>, claims: &Claims) -> String {
+    let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let online: Vec<serde_json::Value> = guard
+        .iter()
+        .filter(|(id, e)| claims.covers(Some(**id), e.assessment_id, None, None, false))
+        .map(|(id, e)| serde_json::json!({ "attempt_id": id, "assessment_id": e.assessment_id }))
+        .collect();
+    serde_json::json!({ "type": "presence_snapshot", "online": online }).to_string()
+}
+
+/// Held for the lifetime of one student socket; its `Drop` is the single
+/// place that publishes `offline`, so every exit path (close, error, lagged,
+/// token expiry, task cancellation) unregisters exactly once.
+struct PresenceGuard {
+    map: PresenceMap,
+    attempt_id: i64,
+    events: broadcast::Sender<Arc<Event>>,
+}
+
+impl Drop for PresenceGuard {
+    fn drop(&mut self) {
+        if let Some(event) = presence_unregister(&self.map, self.attempt_id) {
+            let _ = self.events.send(Arc::new(event));
+        }
+    }
+}
+
+async fn serve(
+    socket: WebSocket,
+    claims: Claims,
+    mut rx: broadcast::Receiver<Arc<Event>>,
+    state: AppState,
+) {
     let (mut tx, mut inbound) = socket.split();
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut presence_tick = tokio::time::interval(PRESENCE_EVERY);
+    // the interval's first tick is immediate; the initial snapshot below
+    // already covers it, so consume it and start the 60 s cadence from there
+    presence_tick.tick().await;
+
+    if claims.att.is_none() {
+        // Proctor: one snapshot frame before the relay starts.
+        let snapshot = presence_snapshot(&state.presence, &claims);
+        if tx.send(Message::Text(snapshot.into())).await.is_err() {
+            return;
+        }
+    }
+
+    // Student: register and hold the guard for the whole session.
+    let _presence = claims.att.map(|attempt_id| {
+        if let Some(event) = presence_register(&state.presence, attempt_id, claims.ass) {
+            let _ = state.events.send(Arc::new(event));
+        }
+        PresenceGuard { map: state.presence.clone(), attempt_id, events: state.events.clone() }
+    });
 
     loop {
         tokio::select! {
@@ -214,6 +332,14 @@ async fn serve(socket: WebSocket, claims: Claims, mut rx: broadcast::Receiver<Ar
             },
             _ = ping.tick() => {
                 if claims.expired(now_unix()) || tx.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
+            // Proctors only: re-send the snapshot so a missed presence frame
+            // cannot leave a stale entry on the dashboard for long.
+            _ = presence_tick.tick(), if claims.att.is_none() => {
+                let snapshot = presence_snapshot(&state.presence, &claims);
+                if tx.send(Message::Text(snapshot.into())).await.is_err() {
                     break;
                 }
             }
@@ -249,8 +375,139 @@ mod tests {
             events,
             max_connections: max,
             connections: connections.clone(),
+            presence: Arc::new(Mutex::new(HashMap::new())),
         };
         (state, connections)
+    }
+
+    fn presence_map() -> Arc<Mutex<HashMap<i64, PresenceEntry>>> {
+        Arc::new(Mutex::new(HashMap::new()))
+    }
+
+    fn proctor_claims(asm: Vec<i64>, sch: Option<i64>) -> Claims {
+        Claims { sub: 1, exp: 4_102_444_800, att: None, asm, ass: None, sch }
+    }
+
+    fn decode(event: &Event) -> serde_json::Value {
+        serde_json::from_str(&event.raw).expect("presence event is valid JSON")
+    }
+
+    #[test]
+    fn presence_register_emits_online_only_on_first_connect() {
+        let map = presence_map();
+
+        let first = presence_register(&map, 5, Some(9)).expect("first connect emits online");
+        let json = decode(&first);
+        assert_eq!(json["type"], "presence");
+        assert_eq!(json["attempt_id"], 5);
+        assert_eq!(json["assessment_id"], 9);
+        assert_eq!(json["online"], true);
+        assert!(json["at"].as_u64().unwrap() > 0);
+        assert_eq!(first.attempt_id, Some(5));
+        assert_eq!(first.assessment_id, Some(9));
+        assert!(first.user_id.is_none() && first.school_id.is_none() && !first.students_only);
+
+        assert!(presence_register(&map, 5, Some(9)).is_none(), "second socket of the same attempt stays silent");
+        assert_eq!(map.lock().unwrap().get(&5).unwrap().connections, 2);
+    }
+
+    #[test]
+    fn presence_unregister_emits_offline_only_on_last_disconnect() {
+        let map = presence_map();
+        assert!(presence_register(&map, 5, Some(9)).is_some());
+        assert!(presence_register(&map, 5, Some(9)).is_none());
+
+        assert!(presence_unregister(&map, 5).is_none(), "one of two sockets leaving keeps presence online");
+        assert_eq!(map.lock().unwrap().get(&5).unwrap().connections, 1);
+
+        let last = presence_unregister(&map, 5).expect("last disconnect emits offline");
+        let json = decode(&last);
+        assert_eq!(json["type"], "presence");
+        assert_eq!(json["online"], false);
+        assert_eq!(json["attempt_id"], 5);
+        assert_eq!(json["assessment_id"], 9);
+        assert!(map.lock().unwrap().is_empty(), "last disconnect removes the entry");
+
+        assert!(presence_unregister(&map, 5).is_none(), "unknown attempt is a no-op");
+    }
+
+    #[test]
+    fn presence_guard_drop_broadcasts_offline_after_the_last_socket() {
+        let map = presence_map();
+        let (events, mut rx) = broadcast::channel(BROADCAST_BACKLOG);
+        assert!(presence_register(&map, 5, Some(9)).is_some());
+
+        {
+            let _guard = PresenceGuard { map: map.clone(), attempt_id: 5, events: events.clone() };
+        }
+        let event = rx.try_recv().expect("guard drop broadcasts offline");
+        assert_eq!(decode(&event)["online"], false);
+        assert!(map.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn presence_snapshot_filters_by_claims_and_is_valid_json() {
+        let map = presence_map();
+        assert!(presence_register(&map, 5, Some(9)).is_some());
+        assert!(presence_register(&map, 6, Some(8)).is_some());
+
+        // staff scoped to exam 9 sees only attempt 5
+        let snapshot = presence_snapshot(&map, &proctor_claims(vec![9], None));
+        let json: serde_json::Value = serde_json::from_str(&snapshot).expect("snapshot is valid JSON");
+        assert_eq!(json["type"], "presence_snapshot");
+        let online = json["online"].as_array().expect("online array");
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0]["attempt_id"], 5);
+        assert_eq!(online[0]["assessment_id"], 9);
+
+        // school scope is not represented in the event's school_id, so a
+        // school-only proctor sees nothing from the snapshot
+        let school_only = presence_snapshot(&map, &proctor_claims(vec![], Some(3)));
+        let json: serde_json::Value = serde_json::from_str(&school_only).unwrap();
+        assert_eq!(json["online"].as_array().unwrap().len(), 0);
+
+        // a student token never asks for a snapshot; when it does, it only
+        // gets its own attempt
+        let student = Claims { sub: 7, exp: 4_102_444_800, att: Some(5), asm: vec![9], ass: Some(9), sch: None };
+        let own = presence_snapshot(&map, &student);
+        let json: serde_json::Value = serde_json::from_str(&own).unwrap();
+        assert_eq!(json["online"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn presence_snapshot_is_empty_when_nobody_is_online() {
+        let map = presence_map();
+        let json: serde_json::Value =
+            serde_json::from_str(&presence_snapshot(&map, &proctor_claims(vec![9], None))).unwrap();
+        assert_eq!(json["type"], "presence_snapshot");
+        assert!(json["online"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn presence_snapshot_tracks_register_and_unregister() {
+        // The 60 s proctor refresh reuses `presence_snapshot`, so it must
+        // reflect the live map rather than a boot-time copy.
+        let map = presence_map();
+        let claims = proctor_claims(vec![9], None);
+
+        let empty: serde_json::Value =
+            serde_json::from_str(&presence_snapshot(&map, &claims)).expect("snapshot is valid JSON");
+        assert!(empty["online"].as_array().unwrap().is_empty());
+
+        assert!(presence_register(&map, 5, Some(9)).is_some());
+        let after_register: serde_json::Value = serde_json::from_str(&presence_snapshot(&map, &claims)).unwrap();
+        assert_eq!(after_register["type"], "presence_snapshot");
+        let online = after_register["online"].as_array().unwrap();
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0]["attempt_id"], 5);
+
+        assert!(presence_unregister(&map, 5).is_some());
+        let after_unregister: serde_json::Value =
+            serde_json::from_str(&presence_snapshot(&map, &claims)).unwrap();
+        assert!(
+            after_unregister["online"].as_array().unwrap().is_empty(),
+            "snapshot after unregister must not report the attempt as online"
+        );
     }
 
     #[test]

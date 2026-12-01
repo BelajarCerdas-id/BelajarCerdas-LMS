@@ -403,7 +403,7 @@ class AssessmentAntiCheatTest extends TestCase
         $seed = $this->seedData();
         $this->actingAs($seed['student']);
         $attempt = $this->startAttempt($seed, overrides: [
-            'last_heartbeat_at' => now()->subSeconds(40),
+            'last_heartbeat_at' => now()->subSeconds(60),
         ]);
 
         $res = $this->callHeartbeat($seed);
@@ -424,13 +424,13 @@ class AssessmentAntiCheatTest extends TestCase
         $this->actingAs($seed['student']);
         $attempt = $this->startAttempt($seed);
 
-        // normal 1s-cadence ping within 6s: ok
+        // normal beat within the 45s window: ok
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
         $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
 
-        // gap over 6s (phone backgrounded): warning only, never a strike
-        $attempt->update(['last_heartbeat_at' => now()->subSeconds(40)]);
+        // gap over 45s (phone backgrounded): warning only, never a strike
+        $attempt->update(['last_heartbeat_at' => now()->subSeconds(60)]);
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
         $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
@@ -442,11 +442,11 @@ class AssessmentAntiCheatTest extends TestCase
         $this->assertNotEquals('blocked', $res->getData(true)['status']);
     }
 
-    public function test_heartbeat_gap_of_seven_seconds_logs_a_warning_without_a_strike(): void
+    public function test_heartbeat_gap_of_sixty_seconds_logs_a_warning_without_a_strike(): void
     {
         $seed = $this->seedData();
         $this->actingAs($seed['student']);
-        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(7)]);
+        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(60)]);
 
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
@@ -456,6 +456,18 @@ class AssessmentAntiCheatTest extends TestCase
             'reason' => 'heartbeat_gap',
             'severity' => 'warning',
         ]);
+    }
+
+    public function test_heartbeat_gap_of_thirty_seconds_does_not_strike_or_warn(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(30)]);
+
+        $res = $this->callHeartbeat($seed);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseCount('student_assessment_anticheat_violations', 0);
     }
 
     public function test_heartbeat_gap_of_five_seconds_does_not_count_a_strike(): void
@@ -742,7 +754,7 @@ class AssessmentAntiCheatTest extends TestCase
         $attempt = $this->startAttempt($seed);
 
         $this->callReport($seed, 'visibility_hidden');
-        $this->travel(40)->seconds();
+        $this->travel(60)->seconds();
 
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
@@ -760,7 +772,7 @@ class AssessmentAntiCheatTest extends TestCase
         $this->travel(20)->seconds();
         $this->assertEquals('ok', $this->callHeartbeat($seed)->getData(true)['status']);
 
-        $this->travel(40)->seconds();
+        $this->travel(60)->seconds();
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
         $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
@@ -798,7 +810,7 @@ class AssessmentAntiCheatTest extends TestCase
         $attempt = $this->startAttempt($seed);
 
         $this->callReport($seed, 'window_blur', false, true);
-        $this->travel(40)->seconds();
+        $this->travel(60)->seconds();
 
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);

@@ -23,6 +23,10 @@ var antiCheatCooldown = true;
 var isWarningModalOpen = false;
 var antiCheatInitialized = false;
 var heartbeatInterval = null;
+// The 1 s tick still reconciles focus, wake lock and overlay, but the server POST runs every 30 s:
+// a missed beat is caught by its debounce/report path, not by flooding the endpoint.
+var heartbeatTicks = 0;
+var HEARTBEAT_POST_EVERY = 30;
 var fullscreenRequestInFlight = false;
 var fullscreenUnavailable = false;
 var examPaused = false;
@@ -393,10 +397,28 @@ function releaseWakeLock() {
 }
 
 // ---- server heartbeat (the most reliable detector on every platform) ----
+function postHeartbeat() {
+    $.ajax({
+        url: antiCheatUrl('heartbeat'),
+        method: 'POST',
+        headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
+        data: {
+            timestamp: Date.now(),
+            is_selecting_file: !!window.isSelectingFile
+        },
+        timeout: 8000,
+        success: handleHeartbeatResponse
+    });
+}
+
 function startHeartbeat() {
     if (heartbeatInterval) return;
 
     requestWakeLock();
+
+    // One beat right away, then the tick below posts only every HEARTBEAT_POST_EVERY ticks.
+    heartbeatTicks = 0;
+    postHeartbeat();
 
     heartbeatInterval = setInterval(function () {
         if (examFinished) {
@@ -421,17 +443,11 @@ function startHeartbeat() {
         }
 
         updateFullscreenOverlay();
-        $.ajax({
-            url: antiCheatUrl('heartbeat'),
-            method: 'POST',
-            headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
-            data: {
-                timestamp: Date.now(),
-                is_selecting_file: !!window.isSelectingFile
-            },
-            timeout: 8000,
-            success: handleHeartbeatResponse
-        });
+
+        if (++heartbeatTicks >= HEARTBEAT_POST_EVERY) {
+            heartbeatTicks = 0;
+            postHeartbeat();
+        }
     }, 1000);
 }
 

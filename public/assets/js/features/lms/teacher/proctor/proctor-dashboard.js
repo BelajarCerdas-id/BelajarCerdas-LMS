@@ -14,6 +14,9 @@
     const pageSchool = { name: cfg.schoolName, id: cfg.schoolId };
     const students = new Map();    // "examId:userId" -> student row
     const assessments = new Map(); // assessment_id -> { assessment_id, assessment_title, time, state }
+    // Live presence by attempt. Kept outside the rows because the socket's presence_snapshot
+    // arrives right after open, while the async snapshot has not built the rows yet.
+    const onlineIds = new Set();
     const lateQueue = [];
     let showingLate = false;
     let ws = null;
@@ -221,8 +224,17 @@
         const progress = new Map([...students].filter(([, s]) => s.answerInfo).map(([k, s]) => [k, s.answerInfo]));
         // focus-loss duration also only comes from live events
         const away = new Map([...students].filter(([, s]) => s.awayInfo).map(([k, s]) => [k, s.awayInfo]));
+        // presence is a live socket fact too: the snapshot has no such field, so without this
+        // merge the poll would silently drop "Online" until the next connect/disconnect
+        const presence = new Map([...students]
+            .filter(([, s]) => s.online || s.presenceAt)
+            .map(([k, s]) => [k, { online: s.online, presenceAt: s.presenceAt }]));
         students.clear();
-        next.forEach((v, k) => students.set(k, { ...v, notice: notices.get(k), answerInfo: progress.get(k), awayInfo: away.get(k) }));
+        next.forEach((v, k) => students.set(k, {
+            ...v, notice: notices.get(k), answerInfo: progress.get(k), awayInfo: away.get(k), ...(presence.get(k) || {}),
+            // a row created after the presence_snapshot frame is already Online: the set outlives the rows
+            online: onlineIds.has(v.attempt_id) || !!(presence.get(k) || {}).online,
+        }));
     }
 
     function rowChanged(a, b) {
@@ -543,7 +555,9 @@
     }
 
     // Relative label; the absolute clock time stays in the cell's title tooltip.
+    // Presence outranks it: a connected student reads "Online" no matter how old the last heartbeat is.
     function heartbeatLabel(s) {
+        if (s.online) return 'Online';
         if (!s.last_heartbeat_at) return '—';
         var t = new Date(s.last_heartbeat_at).getTime();
         if (!isFinite(t)) return '—';
@@ -947,6 +961,36 @@
             if (!Number.isFinite(seconds) || seconds < 0) return;
             row.awayInfo = `Keluar ${Math.round(seconds)} dtk`;
             return refreshRow(row, false, false);
+        }
+
+        // Presence is not traffic: no toast, no blink, no snapshot. The attempt joins the set even
+        // when its row does not exist yet (a snapshot load may still be in flight).
+        if (e.type === 'presence') {
+            if (e.attempt_id != null) {
+                if (e.online) onlineIds.add(e.attempt_id);
+                else onlineIds.delete(e.attempt_id);
+            }
+            const row = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id) : null;
+            if (!row) return;
+            row.online = !!e.online;
+            row.presenceAt = e.at || null;
+            return refreshRow(row, false, false);
+        }
+
+        // Whole-roster presence on a proctor socket connect: replace the set, then rewrite only
+        // the last-active cells (the 1 s label tick keeps running) instead of rebuilding the table.
+        if (e.type === 'presence_snapshot') {
+            onlineIds.clear();
+            (e.online || []).forEach((p) => { if (p.attempt_id != null) onlineIds.add(p.attempt_id); });
+            students.forEach((row) => { row.online = onlineIds.has(row.attempt_id); });
+            document.querySelectorAll('[data-student-key]').forEach((tr) => {
+                const s = students.get(tr.dataset.studentKey);
+                const cell = tr.children[3];
+                if (!s || !cell) return;
+                cell.textContent = heartbeatLabel(s);
+                cell.title = heartbeatTitle(s);
+            });
+            return;
         }
 
         const key = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id)?.key : null;

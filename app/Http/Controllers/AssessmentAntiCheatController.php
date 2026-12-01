@@ -26,7 +26,10 @@ class AssessmentAntiCheatController extends Controller
 {
     public const MAX_STRIKES = 5;
     public const COOLDOWN_SECONDS = 10;
-    public const HEARTBEAT_MAX_GAP = 6;
+    // Fallback only: the client POSTs every 30s (its 1s tick stays local and
+    // never hits the network). 45s leaves room for one missed beat plus
+    // latency before the proctor sees a heartbeat gap warning.
+    public const HEARTBEAT_MAX_GAP = 45;
     public const FILE_GRACE_GAP = 180;
     public const FILE_GRACE_TTL = 180;
     public const STARTUP_GRACE = 60;
@@ -195,9 +198,9 @@ class AssessmentAntiCheatController extends Controller
             return response()->json(['status' => 'ok']);
         }
 
-        // Normal heartbeat (client beats every 1s): always store the timestamp so the
-        // next gap measures true beat spacing, but only publish to the proctor
-        // dashboard once per 10s so it does not strobe every second.
+        // Normal heartbeat (client POSTs every 30s): always store the timestamp
+        // so the next gap measures true beat spacing, but only publish to the
+        // proctor dashboard once per 10s so it does not strobe on every beat.
         $attempt->update(['last_heartbeat_at' => $now]);
         if (Cache::add("heartbeat_pub_{$attempt->id}", true, 10)) {
             app(ProctorService::class)->publish([

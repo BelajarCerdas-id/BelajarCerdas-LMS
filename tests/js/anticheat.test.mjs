@@ -32,6 +32,9 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
     };
     const timers = [];
     const ajaxCalls = [];
+    // heartbeat POSTs are split out: they run on their own cadence and must not be
+    // mistaken for a strike/report call by tests that count detection requests
+    const heartbeats = [];
     const beacons = [];
     const sockets = [];
     const prevented = [];
@@ -98,7 +101,10 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
         role: 'student', schoolName: 'sekolah', schoolId: 1, curriculumId: 1,
         mapelId: 1, assessmentTypeId: 1, semester: 1, assessmentId: 1,
     };
-    sandbox.$.ajax = (opts) => { ajaxCalls.push(opts); };
+    sandbox.$.ajax = (opts) => {
+        if (/\/heartbeat$/.test(opts.url || '')) { heartbeats.push(opts); return; }
+        ajaxCalls.push(opts);
+    };
     sandbox.window = sandbox;
     sandbox.addEventListener = addListener('window');
     sandbox.removeEventListener = removeListener('window');
@@ -119,7 +125,7 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
     const advance = (ms) => { clock += ms; };
 
     return {
-        sandbox, document, ajaxCalls, beacons, sockets, prevented, intervals, bodyChildren, swalCalls, fire, runTimers, advance,
+        sandbox, document, ajaxCalls, heartbeats, beacons, sockets, prevented, intervals, bodyChildren, swalCalls, fire, runTimers, advance,
         get: (expr) => vm.runInContext(expr, sandbox),
         run: (code) => vm.runInContext(code, sandbox),
         // full: real initAntiCheatSystem (overlay, heartbeat, cooldown release); otherwise platform layer only
@@ -900,13 +906,35 @@ test('leaving and returning after the exam finished reports nothing', () => {
 // ---- heartbeat cadence, tick safety net and screen wake lock --------------
 const heartbeatTick = (s) => s.intervals.find((fn) => fn.delay === 1000);
 
-test('the heartbeat runs every 1000 ms', () => {
+test('the heartbeat tick runs every 1000 ms', () => {
     const s = createSandbox();
     s.init();
 
     const tick = heartbeatTick(s);
     assert.ok(tick, 'the heartbeat interval is registered with its delay');
     assert.equal(s.get('heartbeatInterval') !== null, true);
+    assert.equal(s.get('HEARTBEAT_POST_EVERY'), 30, 'the server POST is throttled to every 30 ticks');
+});
+
+test('the heartbeat posts once at start and then only on every 30th tick', () => {
+    const s = createSandbox();
+    s.init();
+    const tick = heartbeatTick(s);
+
+    assert.equal(s.heartbeats.length, 1, 'one POST immediately when the heartbeat starts');
+    assert.equal(s.heartbeats[0].timeout, 8000, 'the request keeps its timeout');
+    assert.equal(s.heartbeats[0].success, s.get('handleHeartbeatResponse'), 'responses still go through the shared handler');
+
+    for (let i = 0; i < 29; i++) tick();
+    assert.equal(s.heartbeats.length, 1, 'no extra POST before the 30th tick');
+
+    tick();
+    assert.equal(s.heartbeats.length, 2, 'the 30th tick posts a beat');
+
+    for (let i = 0; i < 29; i++) tick();
+    assert.equal(s.heartbeats.length, 2, 'the counter restarts after a post');
+    tick();
+    assert.equal(s.heartbeats.length, 3, 'the cycle repeats');
 });
 
 test('a hidden window detected only on a heartbeat tick reports visibility_hidden once', () => {
