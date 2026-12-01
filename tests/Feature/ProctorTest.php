@@ -530,6 +530,82 @@ class ProctorTest extends TestCase
         $this->assertEquals(422, $this->sessionAction($seed, 'resume')->getStatusCode(), 'cannot resume a running exam');
     }
 
+    public function test_pause_reaches_students_on_a_schedule_opened_exam(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_start' => 1]);
+
+        // the schedule is the actor: the dashboard calls this 'running' with no
+        // teacher start, so the control endpoint must accept the pause too
+        $this->assertNull($seed['assessment']->fresh()->proctor_started_at);
+
+        $res = $this->sessionAction($seed, 'pause');
+
+        $this->assertEquals(200, $res->getStatusCode());
+        $this->assertEquals('paused', $res->getData(true)['state']);
+        $assessment = $seed['assessment']->fresh();
+        $this->assertNotNull($assessment->proctor_paused_at);
+        $this->assertNull($assessment->proctor_started_at, 'pausing must not fake a teacher start');
+        $this->assertDatabaseHas('proctor_audit_logs', [
+            'action' => 'session_paused',
+            'school_assessment_id' => $seed['assessment']->id,
+        ]);
+
+        $event = end($this->proctor->events);
+        $this->assertEquals('exam_paused', $event['type']);
+        $this->assertEquals('students', $event['audience']);
+    }
+
+    public function test_stop_reaches_students_on_a_schedule_opened_exam(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_start' => 1]);
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $expire = $attempt->expire_time->copy();
+
+        $res = $this->sessionAction($seed, 'stop');
+
+        $this->assertEquals(200, $res->getStatusCode());
+        $this->assertEquals('stopped', $res->getData(true)['state']);
+        $assessment = $seed['assessment']->fresh();
+        $this->assertNotNull($assessment->proctor_stopped_at);
+        $this->assertNull($assessment->proctor_paused_at);
+        $this->assertNull($assessment->proctor_started_at, 'stopping must not fake a teacher start');
+        $this->assertDatabaseHas('proctor_audit_logs', [
+            'action' => 'session_stopped',
+            'school_assessment_id' => $seed['assessment']->id,
+        ]);
+
+        $event = end($this->proctor->events);
+        $this->assertEquals('exam_stopped', $event['type']);
+        $this->assertEquals('students', $event['audience']);
+
+        // the stop contract is unchanged: attempts keep their real deadline and
+        // are finalized by their own client through /end
+        $fresh = $attempt->fresh();
+        $this->assertTrue($fresh->expire_time->equalTo($expire), 'stop must never rewrite the attempt deadline');
+        $this->assertEquals('in_progress', $fresh->status);
+    }
+
+    public function test_resume_after_a_schedule_opened_pause_reports_running(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_start' => 1]);
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $before = $attempt->expire_time->copy();
+
+        $this->assertEquals('paused', $this->sessionAction($seed, 'pause')->getData(true)['state']);
+
+        Carbon::setTestNow(now()->addSeconds(120));
+        $res = $this->sessionAction($seed, 'resume');
+        Carbon::setTestNow();
+
+        $this->assertEquals(200, $res->getStatusCode());
+        $this->assertEquals('running', $res->getData(true)['state'], 'the schedule keeps the exam running after the pause');
+        $this->assertNull($seed['assessment']->fresh()->proctor_started_at, 'resume must not write a teacher start');
+        $this->assertEquals($before->addSeconds(120)->timestamp, $attempt->fresh()->expire_time->timestamp, 'the paused time is given back');
+    }
+
     public function test_stop_leaves_attempts_intact_and_blocks_new_entries(): void
     {
         $seed = $this->seedScenario();
@@ -636,21 +712,24 @@ class ProctorTest extends TestCase
         $this->actingAs($seed['teacher']);
         $this->seedViolation($seed['student'], $seed['assessment'], 'window_blur');
         $this->seedViolation($seed['otherStudent'], $other, 'visibility_hidden');
+        // unmapped reason keeps rendering raw so future reason codes still work
+        $this->seedViolation($seed['otherStudent'], $other, 'future_unmapped_reason');
 
         $all = $this->timeline($seed, [])['events'];
         $labels = array_column($all, 'label');
         $this->assertContains('Ujian dijeda', $labels);
-        $this->assertContains('Pelanggaran: window_blur', $labels);
-        $this->assertContains('Pelanggaran: visibility_hidden', $labels);
+        $this->assertContains('Pelanggaran: keluar dari jendela ujian', $labels);
+        $this->assertContains('Pelanggaran: pindah aplikasi', $labels);
+        $this->assertContains('Pelanggaran: future_unmapped_reason', $labels);
 
         $exam = $this->timeline($seed, ['assessment_id' => $seed['assessment']->id])['events'];
         $this->assertNotEmpty($exam);
         $this->assertNotContains('Ujian Lain', array_column($exam, 'exam'));
-        $this->assertNotContains('Pelanggaran: visibility_hidden', array_column($exam, 'label'));
+        $this->assertNotContains('Pelanggaran: pindah aplikasi', array_column($exam, 'label'));
 
         $student = $this->timeline($seed, ['student_id' => $seed['student']->id])['events'];
-        $this->assertContains('Pelanggaran: window_blur', array_column($student, 'label'));
-        $this->assertNotContains('Pelanggaran: visibility_hidden', array_column($student, 'label'), 'other students stay out');
+        $this->assertContains('Pelanggaran: keluar dari jendela ujian', array_column($student, 'label'));
+        $this->assertNotContains('Pelanggaran: pindah aplikasi', array_column($student, 'label'), 'other students stay out');
         $this->assertContains('Siswa diizinkan masuk', array_column($student, 'label'));
         $this->assertNotContains('Ujian dijeda', array_column($student, 'label'), 'session events have no student');
     }

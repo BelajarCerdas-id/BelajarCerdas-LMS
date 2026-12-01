@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\SchoolAssessment;
+use App\Models\SchoolPartner;
 use App\Models\StudentAssessmentAttempt;
 use App\Services\Proctor\ProctorService;
 use Illuminate\Http\JsonResponse;
@@ -52,7 +53,8 @@ class ProctorSessionController extends Controller
 
         $result = DB::transaction(function () use ($schoolId, $assessmentId, $action) {
             $assessment = SchoolAssessment::lockForUpdate()->findOrFail($assessmentId);
-            $state = ProctorService::sessionState($assessment);
+            $school = SchoolPartner::find($schoolId);
+            $state = ProctorService::effectiveSessionState($assessment, $school);
 
             if (!in_array($state, self::ALLOWED_FROM[$action], true)) {
                 return ['error' => "Aksi tidak tersedia saat ujian {$state}.", 'code' => 422];
@@ -80,7 +82,7 @@ class ProctorSessionController extends Controller
                 $this->proctor->audit('session_stopped', $context + ['detail' => ['attempts' => $running]]);
             }
 
-            return ['state' => ProctorService::sessionState($assessment->fresh())];
+            return ['state' => ProctorService::effectiveSessionState($assessment->fresh(), $school)];
         });
 
         if (isset($result['error'])) {

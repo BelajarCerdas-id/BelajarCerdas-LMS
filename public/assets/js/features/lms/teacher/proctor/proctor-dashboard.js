@@ -31,6 +31,16 @@
         heartbeat_gap: 'koneksi terputus',
         page_hide: 'meninggalkan halaman',
         fullscreen_exit: 'keluar dari layar penuh',
+        clipboard_paste: 'menempel teks dari clipboard',
+        clipboard_bulk_insert: 'teks ditempel sekaligus (clipboard keyboard)',
+        page_freeze: 'halaman dibekukan',
+        alt_or_ctrl_tab: 'shortcut pindah aplikasi',
+        devtools_shortcut: 'shortcut developer tools',
+        f11_shortcut: 'shortcut F11',
+        windows_key: 'tombol Windows',
+        viewport_split_screen: 'split-screen terdeteksi',
+        grammarly_extension: 'ekstensi Grammarly',
+        js_freeze_detected: 'halaman macet (JS freeze)',
     };
     const reasonLabel = (r) => REASONS[r] || 'aktivitas mencurigakan';
 

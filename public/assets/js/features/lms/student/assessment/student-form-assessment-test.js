@@ -1426,7 +1426,9 @@ function renderAssessmentFormContent(selectedIndex, response) {
                 .then(editor => {
                     previousImageUrlsMap[index] = [];
 
-                    // Cegah drop atau paste file gambar langsung ke dalam CKEditor
+                    // Cegah drop atau paste file gambar langsung ke dalam CKEditor,
+                    // dan blokir paste teks (paste native bisa dikonsumsi CKEditor
+                    // lebih dulu sehingga listener document tidak sempat melihatnya)
                     if (editor.editing && editor.editing.view && editor.editing.view.document) {
                         editor.editing.view.document.on('clipboardInput', (evt, data) => {
                             const dataTransfer = data.dataTransfer;
@@ -1437,6 +1439,19 @@ function renderAssessmentFormContent(selectedIndex, response) {
                                     title: 'Tempel File Dinonaktifkan',
                                     text: 'Pengunggahan file gambar dari luar tidak diperkenankan. Harap gunakan tombol "Ambil Foto Jawaban" untuk mengambil foto langsung via kamera web.'
                                 });
+                                return;
+                            }
+
+                            // drop internal (drag & drop di dalam editor) tetap diizinkan
+                            const method = data.method;
+                            const dt = data.dataTransfer;
+                            const text = dt && (dt.getData('text/plain') || dt.getData('text/html'));
+
+                            if (method === 'paste' && text) {
+                                evt.stop();
+                                if (typeof reportCheating === 'function') {
+                                    reportCheating('clipboard_paste');
+                                }
                             }
                         });
                     }

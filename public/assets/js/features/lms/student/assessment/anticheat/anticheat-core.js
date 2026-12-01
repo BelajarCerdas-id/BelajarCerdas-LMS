@@ -513,6 +513,131 @@ function disableCopyPaste() {
     document.addEventListener("cut", blockUnlessInput);
 }
 
+// ---- clipboard guard: explicit paste + clipboard-like IME bulk insertion ----
+// disableCopyPaste() above only blocks when focus is NOT in an input, so paste
+// inside answer fields went undetected. Worse, Gboard (and other Android/iOS
+// keyboards) insert clipboard text through the IME, which fires no `paste`
+// event at all. Two layers:
+//   - explicit paste / insertFromPaste  -> strike (clipboard_paste)
+//   - a long insertText with no recent keystroke -> warning only
+//     (clipboard_bulk_insert): voice typing and predictive text look identical,
+//     so it must never lock the student out.
+var clipboardBulkMinChars = 8;
+var clipboardLastKeyDownAt = 0;
+var clipboardComposing = false;
+var clipboardGuardReady = false;
+
+var CLIPBOARD_TEXT_INPUT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'number', 'password'];
+
+function isTextAnswerField(el) {
+    if (!el || !el.tagName) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT') {
+        var type = String(el.type || 'text').toLowerCase();
+        return CLIPBOARD_TEXT_INPUT_TYPES.indexOf(type) !== -1;
+    }
+    if (el.isContentEditable) return true;
+    try {
+        return !!(el.closest && el.closest('.ck-editor, .ck-editor__editable'));
+    } catch (e) {
+        return false;
+    }
+}
+
+function answerFieldFromEvent(e) {
+    var el = (e && e.target) || document.activeElement;
+    return isTextAnswerField(el) ? el : null;
+}
+
+// heuristic: several characters appeared at once with no keypress in the last
+// 500ms -> most likely a clipboard commit through the IME (Gboard commitText).
+// Android Chrome also delivers ordinary typed words as chunked insertText, so a
+// single short word - or a word plus a trailing space - must never match; the
+// insert must span at least two words (\S\s+\S) or be very long.
+// Composition-based typing is excluded by inputType (insertCompositionText).
+function isClipboardBulkText(data) {
+    if (typeof data !== 'string') return false;
+    if (data.length < clipboardBulkMinChars) return false;
+    if (data.length < 40 && !/\S\s+\S/.test(data)) return false;
+    if (Date.now() - clipboardLastKeyDownAt <= 500) return false;
+    return true;
+}
+
+function handleClipboardPaste(e) {
+    if (shouldSkipAntiCheat()) return;
+    if (!answerFieldFromEvent(e)) return;
+
+    var dt = e.clipboardData;
+    if (dt && dt.files && dt.files.length > 0) {
+        var hasText = false;
+        try {
+            hasText = !!(dt.getData('text/plain') || dt.getData('text/html'));
+        } catch (err) {}
+        // image-only paste: leave it to the CKEditor warning in the student form
+        if (!hasText) return;
+    }
+
+    e.preventDefault();
+    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    reportCheating('clipboard_paste');
+}
+
+function handleClipboardBeforeInput(e) {
+    if (shouldSkipAntiCheat()) return;
+    if (!answerFieldFromEvent(e)) return;
+
+    // image pasted via the IME/engine as beforeinput: let the CKEditor image
+    // warning in the student form handle it (mirrors the paste path)
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) return;
+
+    // internal drag/drop (reordering text) uses insertFromDrop; striking it would
+    // penalize legitimate editing, and drops are already covered by window-blur /
+    // split-screen detection. Drops are not reported at all.
+    if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromYank') {
+        e.preventDefault();
+        reportCheating('clipboard_paste');
+        return;
+    }
+
+    if (e.inputType === 'insertText' && isClipboardBulkText(e.data)) {
+        // warning only, and never preventDefault: legitimate fast typing must work.
+        // No composing check here: Gboard can wrap a clipboard commit in
+        // composition start/end, and real composition arrives as
+        // insertCompositionText (never insertText).
+        reportCheating('clipboard_bulk_insert', false, true);
+    }
+}
+
+// fallback for engines without beforeinput (older WebView); browsers that do
+// fire beforeinput set e.inputType, so this never double-reports
+function handleClipboardInput(e) {
+    if (e.inputType) return;
+    if (shouldSkipAntiCheat()) return;
+    if (!answerFieldFromEvent(e)) return;
+    if (!clipboardComposing && isClipboardBulkText(e.data)) {
+        reportCheating('clipboard_bulk_insert', false, true);
+    }
+}
+
+function initClipboardGuard() {
+    if (clipboardGuardReady) return;
+    clipboardGuardReady = true;
+
+    document.addEventListener('keydown', function () {
+        clipboardLastKeyDownAt = Date.now();
+    }, true);
+    document.addEventListener('compositionstart', function () {
+        clipboardComposing = true;
+    }, true);
+    document.addEventListener('compositionend', function () {
+        clipboardComposing = false;
+    }, true);
+
+    document.addEventListener('paste', handleClipboardPaste, true);
+    document.addEventListener('beforeinput', handleClipboardBeforeInput, true);
+    document.addEventListener('input', handleClipboardInput, true);
+}
+
 function disableRightClick() {
     document.addEventListener("contextmenu", function (e) {
         e.preventDefault();
@@ -658,6 +783,7 @@ function initAntiCheatSystem() {
     disableCopyPaste();
     disableRightClick();
     disableTextSelection();
+    initClipboardGuard();
 
     // Overlay the exam while fullscreen is not active (fullscreen-capable devices)
     ensureFullscreenOverlay();

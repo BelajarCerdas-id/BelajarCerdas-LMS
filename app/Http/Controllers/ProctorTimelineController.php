@@ -40,6 +40,28 @@ class ProctorTimelineController extends Controller
         'pic_revoked' => 'Izin PIC dicabut',
     ];
 
+    /** Human-readable Indonesian labels for anticheat violation reasons; unmapped reasons fall back to raw. */
+    private const REASON_LABELS = [
+        'visibility_hidden' => 'pindah aplikasi',
+        'window_blur' => 'keluar dari jendela ujian',
+        'tab_shortcut' => 'menekan shortcut tab',
+        'reload_shortcut' => 'memuat ulang halaman',
+        'alt_or_ctrl_tab' => 'shortcut pindah aplikasi',
+        'heartbeat_gap' => 'koneksi terputus',
+        'page_hide' => 'meninggalkan halaman',
+        'page_freeze' => 'halaman dibekukan',
+        'js_freeze_detected' => 'halaman macet (JS freeze)',
+        'fullscreen_exit' => 'keluar dari layar penuh',
+        'devtools_shortcut' => 'shortcut developer tools',
+        'devtools_open' => 'membuka developer tools',
+        'f11_shortcut' => 'shortcut F11',
+        'windows_key' => 'tombol Windows',
+        'viewport_split_screen' => 'split-screen terdeteksi',
+        'grammarly_extension' => 'ekstensi Grammarly',
+        'clipboard_paste' => 'menempel teks dari clipboard',
+        'clipboard_bulk_insert' => 'teks ditempel sekaligus (clipboard keyboard)',
+    ];
+
     public function index($role, $schoolName, $schoolId): View
     {
         $this->ensureViewer();
@@ -133,7 +155,7 @@ class ProctorTimelineController extends Controller
                 'at' => $v->created_at->timezone('Asia/Jakarta')->format('d M Y H:i:s'),
                 'ts' => $v->created_at->timestamp,
                 'source' => 'siswa',
-                'label' => ($v->severity === 'warning' ? 'Peringatan: ' : 'Pelanggaran: ').$v->reason,
+                'label' => ($v->severity === 'warning' ? 'Peringatan: ' : 'Pelanggaran: ').(self::REASON_LABELS[$v->reason] ?? $v->reason),
                 'actor' => null,
                 'actor_role' => null,
                 'student' => $names[$v->student_id] ?? 'Siswa',

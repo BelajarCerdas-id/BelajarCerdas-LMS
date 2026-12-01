@@ -96,6 +96,80 @@ function stopWaitingForExamStart() {
     if (typeof Swal.close === 'function') Swal.close();
 }
 
+// ---- teacher control: pause / resume / stop (called from anticheat-core
+//  handleExamSocketEvent, so these must stay top-level globals) ----
+function stopWaitingForTeacher() {
+    if (!teacherWait) return;
+    clearInterval(teacherWait.poll);
+    if (teacherWait.socket) {
+        teacherWait.socket.onclose = null;
+        try { teacherWait.socket.close(); } catch (e) {}
+    }
+    teacherWait = null;
+    isWarningModalOpen = false;
+    if (typeof Swal.close === 'function') Swal.close();
+}
+
+function handleExamPaused() {
+    if (examFinished || examStopped || examPaused) return;
+    stopWaitingForTeacher();
+    stopWaitingForExamStart();
+    examPaused = true;
+    clearInterval(countdown);
+    countdown = null;
+    stopHeartbeat();
+
+    isWarningModalOpen = true;
+    // full-page blockage: no input and no exam content while the proctor pauses this student
+    showPausedBlockage();
+    connectUnlockSocket();
+}
+
+function handleExamResumed() {
+    if (!examPaused) return;
+    // the server answers success once running; that response clears the pause state
+    startTimer();
+}
+
+function clearPausedState() {
+    examPaused = false;
+    isWarningModalOpen = false;
+    hidePausedBlockage();
+    startHeartbeat();
+}
+
+function handleExamStopped() {
+    if (examStopped) return;
+    examStopped = true;
+    examPaused = false;
+    hidePausedBlockage();
+    stopWaitingForTeacher();
+    stopWaitingForExamStart();
+    stopHeartbeat();
+    clearInterval(countdown);
+    countdown = null;
+    closeUnlockSocket();
+
+    examFinished = true;
+    finalExamDuration = getTotalExamDuration();
+    // page scripts from other files (student form / per-question timer); guard
+    // like anticheat-core does so a missing script cannot lose the stop event
+    if (typeof saveQuestionDuration === 'function') saveQuestionDuration();
+
+    isWarningModalOpen = true;
+    Swal.fire({
+        icon: 'info',
+        title: 'Ujian dihentikan',
+        text: 'Guru menghentikan ujian. Jawabanmu dikirim otomatis.',
+        allowOutsideClick: false,
+        allowEscapeKey: false,
+        showConfirmButton: false
+    });
+    if (typeof autoSubmitUnSavedQuestions === 'function') {
+        autoSubmitUnSavedQuestions(null, 'submitted');
+    }
+}
+
 function startTimer() {
     if (!containerFormAssessment.length) return;
     if (countdown !== null) return;
@@ -235,18 +309,6 @@ function startTimer() {
         });
     }
 
-    function stopWaitingForTeacher() {
-        if (!teacherWait) return;
-        clearInterval(teacherWait.poll);
-        if (teacherWait.socket) {
-            teacherWait.socket.onclose = null;
-            try { teacherWait.socket.close(); } catch (e) {}
-        }
-        teacherWait = null;
-        isWarningModalOpen = false;
-        if (typeof Swal.close === 'function') Swal.close();
-    }
-
     function deniedByTeacher() {
         stopWaitingForTeacher();
         stopWaitingForExamStart();
@@ -375,62 +437,6 @@ function startTimer() {
                 finishExpiredExam();
             }
         });
-    }
-
-    function handleExamPaused() {
-        if (examFinished || examStopped || examPaused) return;
-        stopWaitingForTeacher();
-        stopWaitingForExamStart();
-        examPaused = true;
-        clearInterval(countdown);
-        countdown = null;
-        stopHeartbeat();
-
-        isWarningModalOpen = true;
-        // full-page blockage: no input and no exam content while the proctor pauses this student
-        showPausedBlockage();
-        connectUnlockSocket();
-    }
-
-    function handleExamResumed() {
-        if (!examPaused) return;
-        // the server answers success once running; that response clears the pause state
-        startTimer();
-    }
-
-    function clearPausedState() {
-        examPaused = false;
-        isWarningModalOpen = false;
-        hidePausedBlockage();
-        startHeartbeat();
-    }
-
-    function handleExamStopped() {
-        if (examStopped) return;
-        examStopped = true;
-        examPaused = false;
-        hidePausedBlockage();
-        stopWaitingForTeacher();
-        stopWaitingForExamStart();
-        stopHeartbeat();
-        clearInterval(countdown);
-        countdown = null;
-        closeUnlockSocket();
-
-        examFinished = true;
-        finalExamDuration = getTotalExamDuration();
-        saveQuestionDuration();
-
-        isWarningModalOpen = true;
-        Swal.fire({
-            icon: 'info',
-            title: 'Ujian dihentikan',
-            text: 'Guru menghentikan ujian. Jawabanmu dikirim otomatis.',
-            allowOutsideClick: false,
-            allowEscapeKey: false,
-            showConfirmButton: false
-        });
-        autoSubmitUnSavedQuestions(null, 'submitted');
     }
 
     function runCountdown(seconds) {

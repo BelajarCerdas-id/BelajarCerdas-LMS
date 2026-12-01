@@ -356,3 +356,170 @@ test('a denied unlock redirects to the assessment list', () => {
 
     assert.match(s.sandbox.location.href, /learning\/assessment/);
 });
+
+// ---- clipboard guard -------------------------------------------------------
+// The guard needs a real focus target: disableCopyPaste() still blocks paste
+// whenever document.activeElement is not an input, so tests keep the answer
+// field focused and vary only the event target / inputType / data.
+const answerField = (tagName = 'TEXTAREA', extra = {}) => ({
+    tagName,
+    type: 'text',
+    isContentEditable: false,
+    closest: () => null,
+    ...extra,
+});
+
+const pasteData = (text = '', files = []) => ({
+    files,
+    getData: (kind) => (kind === 'text/plain' || kind === 'text/html' ? text : ''),
+});
+
+// a fresh sandbox whose answer field is focused and whose cooldown is released
+function clipboardSandbox() {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+    const field = answerField();
+    s.document.activeElement = field;
+    return { s, field };
+}
+
+test('paste into an answer textarea is blocked and struck as clipboard_paste', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'paste', { target: field, clipboardData: pasteData('jawaban curang') });
+
+    assert.deepEqual(s.prevented, ['paste']);
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('paste outside an answer field is left alone by the clipboard guard', () => {
+    const { s } = clipboardSandbox();
+
+    s.fire('document', 'paste', { target: answerField('BUTTON'), clipboardData: pasteData('jawaban curang') });
+
+    assert.equal(s.prevented.length, 0);
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('pasting only an image file into an answer field is left to the CKEditor warning', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'paste', { target: field, clipboardData: pasteData('', [{ type: 'image/png' }]) });
+
+    assert.equal(s.ajaxCalls.length, 0);
+    assert.equal(s.prevented.length, 0);
+});
+
+test('beforeinput insertFromPaste in an answer field is blocked and struck', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertFromPaste', data: null });
+
+    assert.deepEqual(s.prevented, ['beforeinput']);
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+});
+
+test('internal drag/drop (insertFromDrop) is never blocked or reported', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertFromDrop', data: 'jawaban dipindah' });
+
+    assert.equal(s.prevented.length, 0);
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('an image paste delivered via beforeinput insertFromPaste is left to the CKEditor warning', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', {
+        target: field, inputType: 'insertFromPaste', data: null, dataTransfer: { files: [{}] },
+    });
+
+    assert.equal(s.prevented.length, 0);
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a bulk insertText with no recent keypress is a warning-only bulk violation', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
+
+    assert.equal(s.prevented.length, 0, 'never preventDefault: typing must still work');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(s.ajaxCalls[0].data.warning, true);
+});
+
+test('a short two-word commit (9 chars) is detected as a clipboard bulk insert', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ab cd efg' });
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+});
+
+test('a typed word with a trailing space is not a clipboard bulk insert', () => {
+    for (const data of ['hello ', 'short ', 'kata']) {
+        const { s, field } = clipboardSandbox();
+
+        s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data });
+
+        assert.equal(s.ajaxCalls.length, 0, `'${data}' must not report`);
+        assert.equal(s.prevented.length, 0);
+    }
+});
+
+test('a very long single-token insert (45 chars, no spaces) is detected by length', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'x'.repeat(45) });
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+});
+
+test('bulk insertText right after a keydown is treated as fast typing, not a paste', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'keydown', { key: 'i', target: field });
+    s.advance(200);
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('composition input is never reported as a clipboard bulk insert', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertCompositionText', data: 'ini adalah jawaban ujian' });
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a bulk insert during a finished exam is not reported', () => {
+    const { s, field } = clipboardSandbox();
+    s.run('examFinished = true');
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('the input fallback reports bulk text only when beforeinput is unavailable', () => {
+    const withInputType = clipboardSandbox();
+    withInputType.s.fire('document', 'input', {
+        target: withInputType.field, inputType: 'insertText', data: 'ini adalah jawaban ujian',
+    });
+    assert.equal(withInputType.s.ajaxCalls.length, 0, 'beforeinput-capable engines are handled there');
+
+    const legacy = clipboardSandbox();
+    legacy.s.fire('document', 'input', { target: legacy.field, data: 'ini adalah jawaban ujian' });
+    assert.equal(legacy.s.ajaxCalls.length, 1);
+    assert.equal(legacy.s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(legacy.s.ajaxCalls[0].data.warning, true);
+});
