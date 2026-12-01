@@ -37,6 +37,7 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
     const prevented = [];
     const intervals = [];
     const bodyChildren = [];
+    const swalCalls = [];
     let clock = 1_000_000;
 
     const makeElement = () => {
@@ -81,9 +82,15 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
         Date: { now: () => clock },
         setTimeout: (fn, ms) => { timers.push({ fn, at: clock + (ms || 0) }); return timers.length; },
         clearTimeout: () => {},
-        setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+        setInterval: (fn, ms) => { fn.delay = ms; intervals.push(fn); return intervals.length; },
         clearInterval: () => {},
-        Swal: { fire: () => ({ then() { return this; } }), close: () => { sandbox.swalClosed = true; } },
+        Swal: {
+            fire: (opts) => { swalCalls.push(opts); return { then() { return this; } }; },
+            close: () => { sandbox.swalClosed = true; }
+        },
+        Event: class {
+            constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); }
+        },
         WebSocket: class { constructor(url) { this.url = url; sockets.push(this); } close() { this.closed = true; } },
         location: { protocol: 'https:', host: 'example.test', href: '' },
         $: () => ({ attr: () => 'csrf' }),
@@ -112,7 +119,7 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
     const advance = (ms) => { clock += ms; };
 
     return {
-        sandbox, document, ajaxCalls, beacons, sockets, prevented, intervals, bodyChildren, fire, runTimers, advance,
+        sandbox, document, ajaxCalls, beacons, sockets, prevented, intervals, bodyChildren, swalCalls, fire, runTimers, advance,
         get: (expr) => vm.runInContext(expr, sandbox),
         run: (code) => vm.runInContext(code, sandbox),
         // full: real initAntiCheatSystem (overlay, heartbeat, cooldown release); otherwise platform layer only
@@ -369,17 +376,32 @@ const answerField = (tagName = 'TEXTAREA', extra = {}) => ({
     ...extra,
 });
 
+// a plain textarea/input stub with a value and dispatch tracking
+const textField = (value = '') => answerField('TEXTAREA', {
+    value,
+    selectionStart: 0,
+    selectionEnd: 0,
+    dispatched: [],
+    dispatchEvent(evt) { this.dispatched.push(evt.type); return true; },
+});
+
+const richField = (text = '') => ({
+    tagName: 'DIV',
+    isContentEditable: true,
+    textContent: text,
+    closest: () => null,
+});
+
 const pasteData = (text = '', files = []) => ({
     files,
     getData: (kind) => (kind === 'text/plain' || kind === 'text/html' ? text : ''),
 });
 
 // a fresh sandbox whose answer field is focused and whose cooldown is released
-function clipboardSandbox() {
+function clipboardSandbox(field = textField()) {
     const s = createSandbox();
     s.init();
     s.run('antiCheatCooldown = false');
-    const field = answerField();
     s.document.activeElement = field;
     return { s, field };
 }
@@ -443,27 +465,33 @@ test('an image paste delivered via beforeinput insertFromPaste is left to the CK
     assert.equal(s.ajaxCalls.length, 0);
 });
 
-test('a bulk insertText with no recent keypress is a warning-only bulk violation', () => {
+test('a 25-char two-word insertText is canceled and struck as clipboard_paste', () => {
     const { s, field } = clipboardSandbox();
 
-    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'jawaban ujian yang panjang' });
 
-    assert.equal(s.prevented.length, 0, 'never preventDefault: typing must still work');
+    assert.deepEqual(s.prevented, ['beforeinput'], 'cancelable: the pasted text never lands');
     assert.equal(s.ajaxCalls.length, 1);
-    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
-    assert.equal(s.ajaxCalls[0].data.warning, true);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
 });
 
-test('a short two-word commit (9 chars) is detected as a clipboard bulk insert', () => {
+test('the same bulk insertText right after an Android keydown (keyCode 229) is still struck', () => {
     const { s, field } = clipboardSandbox();
 
-    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ab cd efg' });
+    // Android soft keyboards emit 229 before every IME commit; the old 500ms
+    // keydown gate treated this as fast typing and reported nothing
+    s.fire('document', 'keydown', { key: 'Unidentified', keyCode: 229, target: field });
+    s.advance(10);
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'jawaban ujian yang panjang' });
 
+    assert.deepEqual(s.prevented, ['beforeinput']);
     assert.equal(s.ajaxCalls.length, 1);
-    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
 });
 
-test('a typed word with a trailing space is not a clipboard bulk insert', () => {
+test('a short typed word or word plus trailing space is never reported', () => {
     for (const data of ['hello ', 'short ', 'kata']) {
         const { s, field } = clipboardSandbox();
 
@@ -474,42 +502,152 @@ test('a typed word with a trailing space is not a clipboard bulk insert', () => 
     }
 });
 
-test('a very long single-token insert (45 chars, no spaces) is detected by length', () => {
+test('a 12-char two-word insertText is a warning only, never prevented', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'abc defghijk' });
+
+    assert.equal(s.prevented.length, 0, 'below the strike rule: typing is not blocked');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(s.ajaxCalls[0].data.warning, true);
+});
+
+test('a 9-char two-word commit is a warning-only bulk insert', () => {
+    const { s, field } = clipboardSandbox();
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ab cd efg' });
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(s.ajaxCalls[0].data.warning, true);
+});
+
+test('a very long single-token insert (45 chars, no spaces) is struck by length', () => {
     const { s, field } = clipboardSandbox();
 
     s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'x'.repeat(45) });
 
+    assert.deepEqual(s.prevented, ['beforeinput']);
     assert.equal(s.ajaxCalls.length, 1);
-    assert.equal(s.lastReason(), 'clipboard_bulk_insert');
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
 });
 
-test('bulk insertText right after a keydown is treated as fast typing, not a paste', () => {
-    const { s, field } = clipboardSandbox();
-
-    s.fire('document', 'keydown', { key: 'i', target: field });
-    s.advance(200);
-    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
-
-    assert.equal(s.ajaxCalls.length, 0);
-});
-
-test('composition input is never reported as a clipboard bulk insert', () => {
+test('insertCompositionText is never reported directly (the composition path handles it)', () => {
     const { s, field } = clipboardSandbox();
 
     s.fire('document', 'beforeinput', { target: field, inputType: 'insertCompositionText', data: 'ini adalah jawaban ujian' });
 
     assert.equal(s.ajaxCalls.length, 0);
+    assert.equal(s.prevented.length, 0);
 });
 
 test('a bulk insert during a finished exam is not reported', () => {
     const { s, field } = clipboardSandbox();
     s.run('examFinished = true');
 
-    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'ini adalah jawaban ujian' });
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: 'jawaban ujian yang panjang' });
 
     assert.equal(s.ajaxCalls.length, 0);
 });
 
+// ---- Gboard composition path ----------------------------------------------
+test('a clipboard-sized composition is reverted and struck as clipboard_paste', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    const chunk = 'jawaban ujian yang salah besar';
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + chunk;
+    field.selectionStart = field.selectionEnd = field.value.length;
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc', 'the pasted chunk is removed from the answer');
+    assert.deepEqual(field.dispatched, ['input'], 'the corrected value is re-saved by the app');
+    assert.equal(field.selectionStart, 3, 'caret returns to the end of the restored text');
+    assert.equal(s.prevented.length, 0, 'compositions cannot be canceled');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('a composition with a single 20-char word is left alone', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + 'x'.repeat(20);
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc' + 'x'.repeat(20), 'no revert');
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a composition during a finished exam neither reverts nor reports', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    s.run('examFinished = true');
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + 'jawaban ujian yang salah besar';
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc' + 'jawaban ujian yang salah besar');
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a composition that ends on a different field is discarded', () => {
+    const field = textField('abc');
+    const other = textField('xyz');
+    const { s } = clipboardSandbox(field);
+
+    s.fire('document', 'compositionstart', { target: field });
+    other.value = 'xyz' + 'jawaban ujian yang salah besar';
+    s.fire('document', 'compositionend', { target: other });
+
+    assert.equal(other.value, 'xyz' + 'jawaban ujian yang salah besar');
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('CKEditor answers are reverted through window.assessmentAnswerGuard', () => {
+    const field = richField('abc');
+    const { s } = clipboardSandbox(field);
+    const token = { kind: 'ckeditor', data: 'abc' };
+    const calls = [];
+    s.sandbox.assessmentAnswerGuard = {
+        snapshot: (el) => { calls.push(['snapshot', el]); return token; },
+        revert: (el, t) => { calls.push(['revert', el, t]); return true; },
+    };
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.textContent = 'abc' + 'jawaban ujian yang salah besar';
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.deepEqual(calls[0], ['snapshot', field]);
+    assert.deepEqual(calls[1], ['revert', field, token]);
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('a CKEditor answer still reports the strike when the guard cannot revert', () => {
+    const field = richField('abc');
+    const { s } = clipboardSandbox(field);
+    s.sandbox.assessmentAnswerGuard = {
+        snapshot: () => ({ kind: 'ckeditor', data: 'abc' }),
+        revert: () => false,
+    };
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.textContent = 'abc' + 'jawaban ujian yang salah besar';
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+});
+
+// ---- input fallback (engines without beforeinput) -------------------------
 test('the input fallback reports bulk text only when beforeinput is unavailable', () => {
     const withInputType = clipboardSandbox();
     withInputType.s.fire('document', 'input', {
@@ -517,9 +655,410 @@ test('the input fallback reports bulk text only when beforeinput is unavailable'
     });
     assert.equal(withInputType.s.ajaxCalls.length, 0, 'beforeinput-capable engines are handled there');
 
-    const legacy = clipboardSandbox();
-    legacy.s.fire('document', 'input', { target: legacy.field, data: 'ini adalah jawaban ujian' });
+    const legacy = clipboardSandbox(textField('abc'));
+    legacy.s.fire('document', 'focusin', { target: legacy.field });
+    legacy.field.value = 'abc' + 'jawaban ujian yang salah';
+    legacy.s.fire('document', 'input', { target: legacy.field });
     assert.equal(legacy.s.ajaxCalls.length, 1);
-    assert.equal(legacy.s.lastReason(), 'clipboard_bulk_insert');
-    assert.equal(legacy.s.ajaxCalls[0].data.warning, true);
+    assert.equal(legacy.s.lastReason(), 'clipboard_paste');
+    assert.equal(legacy.s.ajaxCalls[0].data.warning, false);
+    assert.equal(legacy.field.value, 'abc', 'bulk text is reverted out of the field');
+});
+
+// ---- strike modal copy ----------------------------------------------------
+test('a clipboard strike shows paste copy, not the leave-page/fullscreen modal', () => {
+    const { s } = clipboardSandbox();
+
+    s.run("reportCheating('clipboard_paste')");
+    s.ajaxCalls[0].success({ status: 'warning', count: 1, max_count: 5 });
+
+    assert.equal(s.swalCalls.length, 1);
+    assert.equal(s.swalCalls[0].title, 'Teks tempel terdeteksi');
+    assert.equal(s.swalCalls[0].confirmButtonText, 'Lanjutkan Ujian');
+    assert.match(s.swalCalls[0].text, /Menempel teks ke jawaban tidak diperbolehkan\. Pelanggaran \(1\/5\)/);
+    assert.doesNotMatch(s.swalCalls[0].text, /dihapus/);
+});
+
+test('other strikes keep the generic leave-page modal', () => {
+    const { s } = clipboardSandbox();
+
+    s.run("reportCheating('visibility_hidden')");
+    s.ajaxCalls[0].success({ status: 'warning', count: 1, max_count: 5 });
+
+    assert.equal(s.swalCalls.length, 1);
+    assert.equal(s.swalCalls[0].title, 'Peringatan!');
+    assert.match(s.swalCalls[0].text, /meninggalkan halaman ujian/);
+    assert.equal(s.swalCalls[0].confirmButtonText, 'Masuk Fullscreen');
+});
+
+// ---- QA regressions: revert independent of the report layer ----------------
+test('a composition bulk is reverted even while detection cooldown is active', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    const chunk = 'jawaban ujian yang salah besar';
+    s.run('antiCheatCooldown = true');
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + chunk;
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc', 'the pasted text must not stay in the answer');
+    assert.equal(s.ajaxCalls.length, 0, 'the report itself is suppressed by the cooldown');
+
+    s.run('antiCheatCooldown = false');
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + chunk;
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+});
+
+test('a composition bulk is reverted while a warning modal is open', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    s.run('isWarningModalOpen = true');
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + 'jawaban ujian yang salah besar';
+    s.fire('document', 'compositionend', { target: field });
+
+    assert.equal(field.value, 'abc');
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('after a fallback revert the baseline tracks the restored text', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    s.fire('document', 'focusin', { target: field });
+
+    field.value = 'abc' + 'jawaban ujian yang salah';
+    s.fire('document', 'input', { target: field });
+    assert.equal(field.value, 'abc');
+    s.ajaxCalls[0].success({ status: 'ok' });
+
+    s.advance(5000);
+    field.value = 'abc' + 'kunci jawaban lain';
+    s.fire('document', 'input', { target: field });
+
+    assert.equal(field.value, 'abc', 'the second bulk insert is detected again');
+    assert.equal(s.ajaxCalls.length, 2);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+});
+
+test('a composition chunk with newlines is struck even when the field text is flattened', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    const raw = 'aaaaa\nbbbbb\nccccc';
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + raw.replace(/[\r\n]/g, '');
+    s.fire('document', 'compositionend', { target: field, data: raw });
+
+    assert.equal(field.value, 'abc');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('a non-cancelable insertText is reverted and struck after the DOM change', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    const chunk = 'jawaban ujian yang salah';
+
+    s.fire('document', 'beforeinput', { target: field, inputType: 'insertText', data: chunk, cancelable: false });
+    assert.equal(s.prevented.length, 0, 'cannot cancel: no false claim of blocking');
+
+    field.value = 'abc' + chunk;
+    s.fire('document', 'input', { target: field, inputType: 'insertText', data: chunk });
+
+    assert.equal(field.value, 'abc');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'clipboard_paste');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('an IME that re-applies the commit after compositionend is reverted once more', () => {
+    const field = textField('abc');
+    const { s } = clipboardSandbox(field);
+    const chunk = 'jawaban ujian yang salah besar';
+
+    s.fire('document', 'compositionstart', { target: field });
+    field.value = 'abc' + chunk;
+    s.fire('document', 'compositionend', { target: field });
+    assert.equal(field.value, 'abc');
+
+    field.value = 'abc' + chunk; // Android IME re-applies the pending commit
+    s.runTimers();
+
+    assert.equal(field.value, 'abc');
+    assert.equal(s.ajaxCalls.length, 1, 'the verification pass never reports a second strike');
+});
+
+test('a bulk-insert warning does not swallow the next clipboard strike', () => {
+    const { s } = clipboardSandbox();
+
+    assert.equal(s.run("reportCheating('clipboard_bulk_insert', false, true)"), true);
+    assert.equal(s.run("reportCheating('clipboard_paste')"), true);
+
+    assert.equal(s.ajaxCalls.length, 2);
+    assert.equal(s.ajaxCalls[0].data.reason, 'clipboard_bulk_insert');
+    assert.equal(s.ajaxCalls[0].data.warning, true);
+    assert.equal(s.ajaxCalls[1].data.reason, 'clipboard_paste');
+    assert.equal(s.ajaxCalls[1].data.warning, false);
+});
+
+// ---- focus tracking: away time reported on return ------------------------
+// Platform layers also react to these events (leave strikes), so assertions
+// target the call carrying data.focus_return === 1, never the total count.
+const focusReturnCalls = (s) => s.ajaxCalls.filter((c) => c.data && c.data.focus_return === 1);
+
+test('a visible return after a hidden tab reports the away duration once', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    s.advance(5000);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.runTimers();
+
+    const calls = focusReturnCalls(s);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].data.reason, 'visibility_hidden');
+    assert.equal(calls[0].data.duration_seconds, 5);
+    assert.equal(calls[0].data.warning, true, 'never a strike');
+    assert.equal(calls[0].data.force, true);
+});
+
+test('a sub-second leave is not reported', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    s.advance(400);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.runTimers();
+
+    assert.equal(focusReturnCalls(s).length, 0);
+});
+
+test('a window blur return reports window_blur with the away duration', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.fire('window', 'blur');
+    s.advance(3000);
+    s.fire('window', 'focus');
+    s.runTimers();
+
+    const calls = focusReturnCalls(s);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].data.reason, 'window_blur');
+    assert.equal(calls[0].data.duration_seconds, 3);
+});
+
+test('duplicate focus + visibilitychange on return reports focus_return once', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    s.advance(2000);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.fire('window', 'focus');
+    s.runTimers();
+
+    assert.equal(focusReturnCalls(s).length, 1, 'coalesced into one report');
+});
+
+test('leaving and returning after the exam finished reports nothing', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+    s.run('examFinished = true');
+
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    s.advance(5000);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.runTimers();
+
+    assert.equal(focusReturnCalls(s).length, 0);
+});
+
+// ---- heartbeat cadence, tick safety net and screen wake lock --------------
+const heartbeatTick = (s) => s.intervals.find((fn) => fn.delay === 1000);
+
+test('the heartbeat runs every 1000 ms', () => {
+    const s = createSandbox();
+    s.init();
+
+    const tick = heartbeatTick(s);
+    assert.ok(tick, 'the heartbeat interval is registered with its delay');
+    assert.equal(s.get('heartbeatInterval') !== null, true);
+});
+
+test('a hidden window detected only on a heartbeat tick reports visibility_hidden once', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.document.hidden = true;
+    s.document.hasFocus = () => false;
+    const tick = heartbeatTick(s);
+    tick();
+    tick();
+
+    const reports = s.ajaxCalls.filter((c) => c.data && c.data.reason === 'visibility_hidden');
+    assert.equal(reports.length, 1, 'the 4s debounce prevents one report per tick');
+});
+
+test('a page without focus found on a heartbeat tick reports window_blur once per debounce', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.document.hidden = false;
+    s.document.hasFocus = () => false;
+    const tick = heartbeatTick(s);
+
+    tick();
+    const reports = () => s.ajaxCalls.filter((c) => c.data && c.data.reason === 'window_blur');
+    assert.equal(reports().length, 1);
+
+    // same tick again inside the debounce window: nothing new
+    tick();
+    assert.equal(reports().length, 1);
+
+    // detection is re-armed once the report settles and 4s pass
+    s.ajaxCalls[0].success({ status: 'ok' });
+    s.advance(4001);
+    tick();
+    assert.equal(reports().length, 2);
+});
+
+test('screen wake lock is requested at start, re-acquired after a hide and released on stop', async () => {
+    const s = createSandbox();
+    const requests = [];
+    const sentinels = [];
+    s.sandbox.navigator.wakeLock = {
+        request: (type) => {
+            requests.push(type);
+            const sentinel = {
+                type,
+                released: false,
+                listeners: [],
+                addEventListener(t, fn) { this.listeners.push(fn); },
+                release() { this.released = true; return Promise.resolve(); },
+            };
+            sentinels.push(sentinel);
+            return Promise.resolve(sentinel);
+        },
+    };
+
+    s.init();
+    await flush();
+
+    assert.deepEqual(requests, ['screen']);
+    assert.ok(s.get('wakeLockSentinel'), 'the sentinel is held while the exam runs');
+
+    // hidden -> visible: the browser's lock survives until it is released
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    await flush();
+    assert.equal(requests.length, 1, 'no duplicate request while the lock is held');
+
+    // simulate the browser dropping the lock, then returning to the page
+    sentinels[0].listeners.forEach((fn) => fn());
+    assert.equal(s.get('wakeLockSentinel'), null);
+    s.fire('document', 'visibilitychange');
+    await flush();
+    assert.equal(requests.length, 2, 'the lock is re-acquired on return');
+
+    s.run('stopHeartbeat()');
+    assert.equal(sentinels[1].released, true);
+    assert.equal(s.get('wakeLockSentinel'), null);
+});
+
+test('a visibilitychange during an in-flight wake lock request never issues a second one', async () => {
+    const s = createSandbox();
+    const requests = [];
+    const pending = [];
+    s.sandbox.navigator.wakeLock = {
+        request: (type) => {
+            requests.push(type);
+            return new Promise((resolve) => { pending.push(resolve); });
+        },
+    };
+
+    // startHeartbeat() and visibilitychange -> visible fire back to back
+    s.init();
+    s.fire('document', 'visibilitychange');
+    assert.equal(requests.length, 1, 'the in-flight guard blocks the duplicate request');
+    assert.equal(s.get('wakeLockPending'), true);
+
+    const sentinel = {
+        listeners: [],
+        released: false,
+        addEventListener(t, fn) { this.listeners.push(fn); },
+        release() { this.released = true; return Promise.resolve(); },
+    };
+    pending[0](sentinel);
+    await flush();
+    assert.equal(s.get('wakeLockSentinel'), sentinel);
+    assert.equal(s.get('wakeLockPending'), false, 'the flag clears when the promise settles');
+
+    // lock held: a further visible event still does not request
+    s.fire('document', 'visibilitychange');
+    assert.equal(requests.length, 1);
+
+    // the browser drops the lock: the next visible event re-requests exactly once
+    sentinel.listeners.forEach((fn) => fn());
+    assert.equal(s.get('wakeLockSentinel'), null);
+    s.fire('document', 'visibilitychange');
+    assert.equal(requests.length, 2);
+});
+
+test('an iOS pagehide return reports page_hide with the away duration', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+
+    s.fire('window', 'pagehide');
+    s.advance(7000);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.runTimers();
+
+    const calls = focusReturnCalls(s);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].data.reason, 'page_hide');
+    assert.equal(calls[0].data.duration_seconds, 7);
+});
+
+test('a leave while the file picker is open is not tracked', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+    s.run('window.isSelectingFile = true');
+
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    s.advance(5000);
+    s.document.hidden = false;
+    s.fire('document', 'visibilitychange');
+    s.runTimers();
+
+    assert.equal(focusReturnCalls(s).length, 0);
 });

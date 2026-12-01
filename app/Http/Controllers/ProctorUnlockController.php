@@ -21,8 +21,9 @@ class ProctorUnlockController extends Controller
 
     public function store($role, $schoolName, $schoolId, int $attemptId): JsonResponse
     {
-        if (!ProctorService::hasRole(Auth::user(), ['guru'])) {
-            return response()->json(['message' => 'Hanya guru yang dapat meminta buka kunci.'], 403);
+        $requesterRoles = array_merge(['guru'], ProctorService::APPROVER_ADMIN_ROLES);
+        if (!ProctorService::hasRole(Auth::user(), $requesterRoles)) {
+            return response()->json(['message' => 'Hanya guru atau administrator yang dapat meminta buka kunci.'], 403);
         }
 
         $window = (int) config('proctor.unlock_window');
@@ -89,7 +90,8 @@ class ProctorUnlockController extends Controller
     private function decide(int $schoolId, int $requestId, bool $approve): JsonResponse
     {
         $user = Auth::user();
-        if (!$user->can_approve_unlock) {
+        $isAdmin = ProctorService::hasRole($user, ProctorService::APPROVER_ADMIN_ROLES);
+        if (!$user->can_approve_unlock && !$isAdmin) {
             $this->proctor->audit('unlock_forbidden', ['school_partner_id' => $schoolId, 'detail' => ['request_id' => $requestId, 'approve' => $approve]]);
             return response()->json(['message' => 'Anda tidak memiliki izin menyetujui buka kunci.'], 403);
         }

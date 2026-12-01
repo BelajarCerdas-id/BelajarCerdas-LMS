@@ -4,7 +4,7 @@
     <div class="relative left-0 md:left-72.5 w-full md:w-[calc(100%-290px)] transition-all duration-500 ease-in-out z-20 bg-[#F8FAFC] min-h-screen pb-12">
 
         {{-- HEADER --}}
-        <div class="bg-white border-b border-slate-200 px-6 py-6 md:px-8 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 sticky top-0 z-30">
+        <div class="bg-white border-b border-slate-200 px-6 py-6 md:px-8 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 sticky top-20 md:top-18 z-30">
             <div>
                 <a href="{{ route('lms.headmaster.dashboard.view', [
                     'role'       => Auth::user()->role,

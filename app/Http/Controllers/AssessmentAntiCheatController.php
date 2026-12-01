@@ -26,7 +26,7 @@ class AssessmentAntiCheatController extends Controller
 {
     public const MAX_STRIKES = 5;
     public const COOLDOWN_SECONDS = 10;
-    public const HEARTBEAT_MAX_GAP = 35;
+    public const HEARTBEAT_MAX_GAP = 6;
     public const FILE_GRACE_GAP = 180;
     public const FILE_GRACE_TTL = 180;
     public const STARTUP_GRACE = 60;
@@ -38,6 +38,41 @@ class AssessmentAntiCheatController extends Controller
         // paused (per student or exam-wide): no strikes while the proctor holds the student
         if (!$attempt || $attempt->proctor_paused_at || $attempt->SchoolAssessment?->proctor_paused_at) {
             return response()->json(['status' => 'ignored']);
+        }
+
+        // Focus return: annotate the violation recorded when the student left,
+        // with how long they were away. Never adds a strike or a new row.
+        if ($request->boolean('focus_return')) {
+            $raw = $request->input('duration_seconds');
+            $duration = is_numeric($raw) ? max(0, min(86400, (int) $raw)) : null;
+            $reason = substr((string) $request->input('reason', 'visibility_hidden'), 0, 50) ?: 'visibility_hidden';
+
+            // iOS fires pagehide before visibilitychange, so the leave row can be
+            // page_hide while the return says visibility_hidden. Match the exact
+            // reason first, then any recent leave reason — never an annotated row.
+            $leaveReasons = ['visibility_hidden', 'window_blur', 'page_hide', 'pagehide', 'heartbeat_gap'];
+
+            if ($duration !== null) {
+                $candidates = StudentAssessmentAnticheatViolation::where('student_assessment_attempt_id', $attempt->id)
+                    ->where('created_at', '>=', now()->subMinutes(10))
+                    ->whereNull('duration_seconds');
+
+                $violation = (clone $candidates)->where('reason', $reason)->orderByDesc('id')->first()
+                    ?? (clone $candidates)->whereIn('reason', $leaveReasons)->orderByDesc('id')->first();
+
+                if ($violation) {
+                    $violation->update(['duration_seconds' => $duration]);
+                }
+                app(ProctorService::class)->publish([
+                    'type' => 'focus_duration',
+                    'attempt_id' => $attempt->id,
+                    'assessment_id' => $attempt->school_assessment_id,
+                    'reason' => $reason,
+                    'duration_seconds' => $duration,
+                ]);
+            }
+
+            return response()->json(['status' => 'ok']);
         }
 
         // Warnings (reload, alt-tab while typing) are logged only: no strike, no cooldown, no modal
@@ -152,18 +187,20 @@ class AssessmentAntiCheatController extends Controller
                 return response()->json(['status' => 'ok']);
             }
 
-            $attempt->increment('tab_switch_count');
-            $attempt->refresh();
-
-            $this->recordViolation($attempt, $request, 'heartbeat_gap');
-
-            return $this->settleStrike($attempt, $assessmentId);
+            // Connectivity gaps (mobile hand-off, OS pausing the tab, an overlay such as
+            // Google Lens suspending JS) are noisy: record a warning for the proctor, but
+            // never count a strike or lock the student.
+            $this->recordViolation($attempt, $request, 'heartbeat_gap', 'warning');
+            $attempt->update(['last_heartbeat_at' => $now]);
+            return response()->json(['status' => 'ok']);
         }
 
-        // Normal heartbeat: throttle DB writes to once every 15 seconds
-        if (!$lastHeartbeat || $gap >= 15) {
-            $attempt->update(['last_heartbeat_at' => $now]);
-            app(\App\Services\Proctor\ProctorService::class)->publish([
+        // Normal heartbeat (client beats every 1s): always store the timestamp so the
+        // next gap measures true beat spacing, but only publish to the proctor
+        // dashboard once per 10s so it does not strobe every second.
+        $attempt->update(['last_heartbeat_at' => $now]);
+        if (Cache::add("heartbeat_pub_{$attempt->id}", true, 10)) {
+            app(ProctorService::class)->publish([
                 'type' => 'heartbeat',
                 'attempt_id' => $attempt->id,
                 'assessment_id' => $attempt->school_assessment_id,
@@ -176,7 +213,8 @@ class AssessmentAntiCheatController extends Controller
 
     private function activeAttempt(int $assessmentId): ?StudentAssessmentAttempt
     {
-        $attempt = StudentAssessmentAttempt::where('student_id', Auth::id())
+        $attempt = StudentAssessmentAttempt::with('SchoolAssessment')
+            ->where('student_id', Auth::id())
             ->where('school_assessment_id', $assessmentId)
             ->first();
 

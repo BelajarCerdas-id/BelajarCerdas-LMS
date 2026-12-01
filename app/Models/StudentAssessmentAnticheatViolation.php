@@ -11,6 +11,7 @@ class StudentAssessmentAnticheatViolation extends Model
         'student_id',
         'school_assessment_id',
         'reason',
+        'duration_seconds',
         'severity',
         'ip',
         'browser',
@@ -18,6 +19,10 @@ class StudentAssessmentAnticheatViolation extends Model
         'device_type',
         'platform',
         'user_agent',
+    ];
+
+    protected $casts = [
+        'duration_seconds' => 'integer',
     ];
 
     /**

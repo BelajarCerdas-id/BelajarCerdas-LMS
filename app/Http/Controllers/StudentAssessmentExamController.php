@@ -670,13 +670,34 @@ class StudentAssessmentExamController extends Controller
 
         // nobody starts until the teacher admits them; an existing attempt (resume) is never gated
         if (!$attempt) {
+            $enrolled = SchoolAssessment::whereKey($assessmentId)
+                ->whereHas('SchoolClass.StudentSchoolClass', function ($q) use ($userId) {
+                    $q->where('student_id', $userId)->where('student_class_status', 'active');
+                })->exists();
+
+            if (!$enrolled) {
+                return response()->json([
+                    'status' => 'denied',
+                    'message' => 'Kamu tidak terdaftar di kelas ujian ini.',
+                ], 403);
+            }
+
             $entry = app(ProctorService::class)->entryFor($assessment, $userId);
 
             if ($entry->status === 'denied') {
                 return response()->json(['status' => 'denied', 'message' => 'Guru tidak mengizinkan kamu mengikuti ujian ini.'], 403);
             }
             if ($entry->status !== 'admitted') {
-                return response()->json(['status' => 'waiting_teacher', 'message' => 'Menunggu guru memulai ujian.'], 202);
+                // per-school auto-admit (school_partners.proctor_auto_admit): some
+                // schools let students in without the teacher admitting each one,
+                // but only while the proctor session is RUNNING and never over a
+                // teacher denial; disabled (default) keeps the waiting_teacher gate
+                if (!app(ProctorService::class)->autoAdmitEntry($assessment, $entry, $schoolPartner)) {
+                    return ExamStateHeaders::noStore(response()->json([
+                        'status' => 'waiting_teacher',
+                        'message' => 'Menunggu guru memulai ujian.',
+                    ], 202));
+                }
             }
         }
 
@@ -796,6 +817,11 @@ class StudentAssessmentExamController extends Controller
         // cari jawaban siswa
         $answer = StudentAssessmentAnswer::where('student_id', $userId)->where('school_assessment_question_id', $request->school_assessment_question_id)
         ->where('school_assessment_id', $assessmentId)->first();
+
+        if ($request->status_answer === 'draft' && $answer && $answer->status_answer === 'submitted') {
+            // A draft autosave must never downgrade a submitted answer.
+            return response()->json(['status' => 'success', 'message' => 'Jawaban sudah disimpan']);
+        }
 
         // normalisasi answer_value
         $answerData = $request->answer_value;
@@ -966,7 +992,6 @@ class StudentAssessmentExamController extends Controller
 
             $updateData = [
                 'status_answer' => $request->status_answer,
-                'answer_duration' => $request->answer_duration,
             ];
 
             // hanya update jika dikirim
@@ -975,11 +1000,35 @@ class StudentAssessmentExamController extends Controller
                 $updateData['question_score'] = $score;
             }
 
+            if ($request->filled('answer_duration')) {
+                $updateData['answer_duration'] = $request->answer_duration;
+            }
+
             if ($request->filled('total_exam_duration')) {
                 $updateData['total_exam_duration'] = $request->total_exam_duration;
             }
 
-            $answer->update($updateData);
+            if ($request->status_answer === 'draft') {
+                // Atomic: a submitted row must never be downgraded (a race with an in-flight
+                // draft autosave must not revert the submitted answer or its value).
+                // A query-builder update bypasses Eloquent casts, so mirror the array cast here:
+                // every value (scalar, HTML or array) is JSON-encoded, null stays null.
+                $atomicData = $updateData;
+                if (array_key_exists('answer_value', $atomicData)) {
+                    $atomicData['answer_value'] = $atomicData['answer_value'] === null
+                        ? null
+                        : json_encode($atomicData['answer_value']);
+                }
+
+                $affected = StudentAssessmentAnswer::whereKey($answer->id)
+                    ->where('status_answer', '!=', 'submitted')
+                    ->update($atomicData);
+                if ($affected === 0) {
+                    return response()->json(['status' => 'success', 'message' => 'Jawaban sudah disimpan']);
+                }
+            } else {
+                $answer->update($updateData);
+            }
 
         } else {
 
@@ -989,10 +1038,13 @@ class StudentAssessmentExamController extends Controller
                 'school_assessment_question_id' => $request->school_assessment_question_id,
                 'answer_value' => $answerData,
                 'question_score' => $score,
-                'answer_duration' => $request->answer_duration,
                 'status_answer' => $request->status_answer,
                 'grading_status' => $question->tipe_soal === 'ESSAY' ? 'pending' : null,
             ];
+
+            if ($request->filled('answer_duration')) {
+                $data['answer_duration'] = $request->answer_duration;
+            }
 
             if ($request->filled('total_exam_duration')) {
                 $data['total_exam_duration'] = $request->total_exam_duration;
@@ -1029,6 +1081,27 @@ class StudentAssessmentExamController extends Controller
         // stops the heartbeat-gap rule from striking a student busy writing an answer
         if ($attempt && $attempt->status === 'in_progress' && !$attempt->proctor_paused_at) {
             $attempt->update(['last_heartbeat_at' => now()]);
+
+            // Live proctor notification: one event per answer action (not per keystroke).
+            // Progress counts saved answers (draft or submitted) so autosaved drafts
+            // are not reported as unanswered.
+            $answeredCount = StudentAssessmentAnswer::where('student_id', $userId)
+                ->where('school_assessment_id', $assessmentId)
+                ->whereNotNull('answer_value')
+                ->count();
+
+            app(ProctorService::class)->publish([
+                'type' => 'answer_saved',
+                'attempt_id' => $attempt->id,
+                'assessment_id' => (int) $assessmentId,
+                'user_id' => $userId,
+                'question_id' => (int) $request->school_assessment_question_id,
+                'status_answer' => $request->status_answer,
+                'answered' => $answeredCount,
+                'total' => $totalQuestions,
+                'at' => now()->toIso8601String(),
+                'student_name' => Auth::user()->StudentProfile?->nama_lengkap ?? Auth::user()->email,
+            ]);
         }
 
         return response()->json([

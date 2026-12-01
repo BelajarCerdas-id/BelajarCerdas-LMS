@@ -178,7 +178,7 @@ class ProctorController extends Controller
      */
     public function picView($role, $schoolName, $schoolId): View
     {
-        if (!$this->canView() || !Auth::user()->can_approve_unlock) {
+        if (!$this->canView() || (!Auth::user()->can_approve_unlock && !ProctorService::hasRole(Auth::user(), ProctorService::APPROVER_ADMIN_ROLES))) {
             abort(403);
         }
 
@@ -191,7 +191,7 @@ class ProctorController extends Controller
 
     public function picData($role, $schoolName, $schoolId): JsonResponse
     {
-        if (!$this->canView() || !Auth::user()->can_approve_unlock) {
+        if (!$this->canView() || (!Auth::user()->can_approve_unlock && !ProctorService::hasRole(Auth::user(), ProctorService::APPROVER_ADMIN_ROLES))) {
             abort(403);
         }
 
@@ -271,6 +271,8 @@ class ProctorController extends Controller
         return response()->json([
             'exams' => $exams,
             'requests' => $requestsPayload,
+            // unlock approval is granted to administrators too, entry-revocation approval is not
+            'can_approve_unlock' => (bool) Auth::user()->can_approve_unlock,
         ]);
     }
 
@@ -279,17 +281,21 @@ class ProctorController extends Controller
      */
     public function token($role, $schoolName, $schoolId): JsonResponse
     {
-        if (!$this->canView()) {
+        if (!$this->canView() || !$this->canCrossSchool((int) $schoolId)) {
             abort(403);
         }
 
-        $assessmentIds = $this->proctor->heldTodayAssessmentIds((int) $schoolId)->all();
+        $schoolId = (int) $schoolId;
+        $assessmentIds = $schoolId === 0
+            ? $this->proctor->heldAssessmentIdsAllSchools()->all()
+            : $this->proctor->heldTodayAssessmentIds($schoolId)->all();
 
-        // Contract: a schoolId=0 token carries sch=0, which the Rust service's covers() exact-match never matches
-        // (0 is not a school), so the all-schools dashboard intentionally runs on snapshot polling, not live WS events.
+        // The Rust service routes by the asm claim (assessment ids), not by sch: the
+        // all-schools token therefore carries every held assessment id and receives
+        // live events instead of polling. sch=0 is inert.
         return response()->json([
             'url' => config('proctor.ws_url'),
-            'token' => $this->proctor->token(Auth::id(), null, $assessmentIds, schoolId: (int) $schoolId),
+            'token' => $this->proctor->token(Auth::id(), null, $assessmentIds, schoolId: $schoolId),
         ]);
     }
 

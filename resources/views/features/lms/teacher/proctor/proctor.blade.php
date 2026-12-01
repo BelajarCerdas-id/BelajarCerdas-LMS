@@ -4,8 +4,12 @@
     <div class="mt-4 sm:mt-6 mb-10 mx-7.5">
         <main class="bg-white rounded-2xl shadow-lg p-8 border border-gray-300">
             <style>
-@keyframes proctorBlink { 0%,100% { background-color: transparent; } 50% { background-color: #fef3c7; } }
-.proctor-blink { animation: proctorBlink 1.2s ease-in-out 3; }
+@keyframes proctorBlinkHeartbeat { 0%,100% { background-color: transparent; } 50% { background-color: #d1fae5; } }
+.proctor-blink-heartbeat { animation: proctorBlinkHeartbeat 50ms ease-in-out 2; }
+@keyframes proctorBlinkAnswer { 0%,100% { background-color: transparent; } 50% { background-color: #86efac; } }
+.proctor-blink-answer { animation: proctorBlinkAnswer 100ms ease-in-out 1; }
+@keyframes proctorBlinkCheat { 0%,100% { background-color: transparent; } 50% { background-color: #fca5a5; } }
+.proctor-blink-cheat { animation: proctorBlinkCheat 90ms ease-in-out 5; }
 </style>
 
 <div id="proctor-root" class="space-y-6"

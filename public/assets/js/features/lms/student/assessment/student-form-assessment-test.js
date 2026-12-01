@@ -2,6 +2,57 @@ let currentQuestionIndex = 0;
 const editorInstances = [];
 const previousImageUrlsMap = {};
 
+// ============================================================
+//  ANSWER GUARD HOOK (used by anticheat-core clipboard guard)
+//  anticheat-core cannot reach CKEditor instances, so it calls this
+//  global to snapshot/revert the rich-text answer when a clipboard-sized
+//  insert lands there. Editors are looked up live from editorInstances,
+//  so the hook keeps working when they are re-created for another question.
+// ============================================================
+function findAnswerEditor(el) {
+    if (!el) return null;
+    for (let i = 0; i < editorInstances.length; i++) {
+        const editor = editorInstances[i].instance;
+        if (!editor) continue;
+        let editable = null;
+        try {
+            editable = editor.editing.view.domRoots.get('main');
+        } catch (e) { }
+        if (!editable && editor.ui && editor.ui.view && editor.ui.view.editable) {
+            editable = editor.ui.view.editable.element;
+        }
+        if (!editable) continue;
+        if (editable === el || (editable.contains && editable.contains(el))) return editor;
+    }
+    return null;
+}
+
+function installAssessmentAnswerGuard() {
+    if (window.assessmentAnswerGuard) return;
+    window.assessmentAnswerGuard = {
+        snapshot: function (el) {
+            const editor = findAnswerEditor(el);
+            if (!editor) return null;
+            try {
+                return { kind: 'ckeditor', data: editor.getData() };
+            } catch (e) {
+                return null;
+            }
+        },
+        revert: function (el, token) {
+            if (!token || token.kind !== 'ckeditor' || typeof token.data !== 'string') return false;
+            const editor = findAnswerEditor(el);
+            if (!editor) return false;
+            try {
+                editor.setData(token.data);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+    };
+}
+
 const containerFormAssessment = $('#container-assessment-test-form');
 const role = containerFormAssessment.data('role');
 const schoolName = containerFormAssessment.data('school-name');
@@ -255,6 +306,8 @@ function uploadAttachmentFile(questionId, file) {
 
 function renderAssessmentFormContent(selectedIndex, response) {
 
+    installAssessmentAnswerGuard();
+
     const formAssessment = $('#form-assessment-test');
     formAssessment.empty();
 
@@ -309,6 +362,24 @@ function renderAssessmentFormContent(selectedIndex, response) {
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
+    }
+
+    // A stored answer may be a scalar (MCQ), an array (MCMA), an object (matching)
+    // or an HTML string (essay): the hidden input always takes its serialised form.
+    function serializedStoredAnswer(v) {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'object') {
+            try { return JSON.stringify(v); } catch (e) { return ''; }
+        }
+        return String(v);
+    }
+
+    function escapedAttribute(v) {
+        return String(v)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
     }
 
     // Mendapatkan data soal
@@ -454,7 +525,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
                 // ===== INPUT MODE =====
                 if (!answerData.status_answer || answerStatus === 'draft') {
                     optionsValue = `
-                                <input type="${inputType}" name="options_value_${question.id}${questionType === 'mcma' ? '[]' : ''}" id="soal${question.id}_${item.options_key}" value="${item.options_key}" class="hidden peer" data-soal-id="${question.id}">
+                                <input type="${inputType}" name="options_value_${question.id}${questionType === 'mcma' ? '[]' : ''}" id="soal${question.id}_${item.options_key}" value="${item.options_key}" ${isChosen ? 'checked' : ''} class="hidden peer" data-soal-id="${question.id}">
 
                                 <label for="soal${question.id}_${item.options_key}" class="block px-3.5 py-2.5 rounded-xl border text-xs transition-colors cursor-pointer checked-option ${optStyle}">
                                     <div class="flex items-center justify-between gap-3">
@@ -966,22 +1037,6 @@ function renderAssessmentFormContent(selectedIndex, response) {
                     `
             : '';
 
-        let btnMarkAnswerHTML = '';
-
-        btnMarkAnswerHTML = isAnswered
-            ? `
-                        <button type="button" class="bg-gray-200 px-6 py-2.5 rounded-md
-                            shadow-md hover:shadow-lg transition-all duration-200 text-sm font-semibold opacity-70 cursor-default" disabled>
-                            Tandai Jawaban
-                        </button>
-                    `
-            : `
-                        <button type="button" id="btn-submit-draft-answer" data-status-answer="draft" class="px-5 py-2.5 rounded-md text-sm font-semibold border
-                            bg-[#FFC107] text-white shadow-md hover:shadow-lg transition cursor-pointer">
-                            Tandai Jawaban
-                        </button>
-                    `;
-
         let explanationButtonHTML = '';
 
         if (isAllAnswered && showAnswer) {
@@ -1209,7 +1264,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
     
                                     <input type="hidden" name="school_assessment_question_id" value="${question.id}">
                                     <input type="hidden" name="status_answer" id="status_answer" value="${questionsAnswer[question.id]?.status_answer ?? 'draft'}">
-                                    <input type="hidden" name="answer_value" id="userAnswer${question.id}" value="">
+                                    <input type="hidden" name="answer_value" id="userAnswer${question.id}" value="${escapedAttribute(serializedStoredAnswer(questionsAnswer[question.id]?.answer_value))}">
                                     <span id="error-answer_value" class="text-red-500 font-bold text-xs pt-2 mb-4"></span>
                                     <input type="hidden" name="question_score" id="question_score" value="${question.question_weight}">
                                     <input type="hidden" name="answer_duration" id="answer_duration" value="0">
@@ -1225,8 +1280,6 @@ function renderAssessmentFormContent(selectedIndex, response) {
                                         ${buttonCorrectOrWrongHTML}
                                     
                                         ${explanationButtonHTML}
-    
-                                        ${btnMarkAnswerHTML}
     
                                         ${submitButtonAnswerHTML}
 
@@ -1321,13 +1374,11 @@ function renderAssessmentFormContent(selectedIndex, response) {
             $('.matching-container').addClass('pointer-events-none opacity-70');
 
             $('#btn-submit-save-answer').hide();
-            $('#btn-submit-draft-answer').hide();
         } else if (isBefore) {
             $('.question-content').addClass('blur-xs');
             $('.submit-answer-type').addClass('blur-xs');
 
             $('#btn-submit-save-answer').hide();
-            $('#btn-submit-draft-answer').hide();
         }
 
         $('#btn-submit-end-assessment-test').show();
@@ -1366,6 +1417,8 @@ function renderAssessmentFormContent(selectedIndex, response) {
 
         $(document).off('click', '.nomor-soal').on('click', '.nomor-soal', function () {
             saveQuestionDuration();
+            // same as .btn-nav-question: store the pending draft before re-rendering
+            flushDraftAutosave();
 
             const index = parseInt($(this).data('index'));
             currentQuestionIndex = index;
@@ -1375,6 +1428,8 @@ function renderAssessmentFormContent(selectedIndex, response) {
         $(document).off('click', '.btn-nav-question').on('click', '.btn-nav-question', function (e) {
             e.preventDefault();
             saveQuestionDuration();
+            // leave the question with its draft already stored, not on a debounce
+            flushDraftAutosave();
             const targetIndex = parseInt($(this).data('index'));
             if (!isNaN(targetIndex) && targetIndex >= 0 && targetIndex < questions.length) {
                 currentQuestionIndex = targetIndex;
@@ -1493,6 +1548,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
                         $(`#userAnswer${soalId}`).val(currentContent);
                         $('#error-answer_value').text('');
                         updateAttachedImagesGallery(soalId, editor);
+                        scheduleDraftAutosave(soalId, DRAFT_DEBOUNCE_ESSAY_MS);
                     });
 
                     editorInstances.push({ element: textarea, instance: editor });
@@ -1686,6 +1742,7 @@ $(document).off('click', '.matching-right').on('click', '.matching-right', funct
     const soalId = $('#assessment-test-submit-form input[name="school_assessment_question_id"]').val();
 
     $(`#userAnswer${soalId}`).val(JSON.stringify(studentPairs));
+    scheduleDraftAutosave(soalId);
 });
 
 function confirmStartExam() {
@@ -1762,6 +1819,8 @@ $(document).on('change', 'input[name^="options_value_"]', function () {
         // MCQ single choice
         $(`#userAnswer${soalId}`).val($(this).val());
     }
+
+    scheduleDraftAutosave(soalId);
 });
 
 // Listener radio -> update input hidden (PG Kompleks)
@@ -1784,6 +1843,7 @@ $(document).on('change', 'input[name^="pg_kompleks_"]', function () {
     const soalId = $('input[name="school_assessment_question_id"]').val();
 
     collectPgKompleksAnswer(soalId);
+    scheduleDraftAutosave(soalId);
 
     $('#error-answer_value').text('');
 });
@@ -1809,8 +1869,169 @@ function resetQuestionDuration(questionId) {
     $('#answer_duration').val(0);
 }
 
-// Submit form jawaban (Simpan Jawaban & Tandai Jawaban di Background)
-$(document).on('click', '#btn-submit-save-answer, #btn-submit-draft-answer', function (e) {
+// ---- draft autosave: selecting an answer saves it as a draft, no button needed ----
+// The "Simpan Jawaban" button is the explicit submit; every other change is persisted
+// as `status_answer=draft` after a short debounce. A draft is opportunistic: it must
+// never navigate, re-render, touch timers/buttons, or interrupt the exam on failure.
+const DRAFT_DEBOUNCE_MS = 800;
+const DRAFT_DEBOUNCE_ESSAY_MS = 1200;
+const draftTimers = {};       // questionId -> pending timeout
+const draftInFlight = {};     // questionId -> true while its POST is open
+const draftPendingAgain = {}; // questionId -> a change landed during the POST
+const draftLastSaved = {};    // questionId -> normalised value already sent
+
+function draftAnswerUrl() {
+    return `/lms/${role}/${schoolName}/${schoolId}/curriculum/${curriculumId}/subject/${mapelId}/learning/assessment/${assessmentTypeId}/semester/${semester}/form/${assessmentId}/answer`;
+}
+
+function draftAutosaveBlocked() {
+    if (typeof examFinished !== 'undefined' && examFinished) return true;
+    return typeof examPaused !== 'undefined' && !!examPaused;
+}
+
+function draftValueEmpty(value) {
+    const v = typeof value === 'string' ? value.trim() : '';
+    return v === '' || v === '[]' || v === '{}';
+}
+
+// Drafts only apply to the question the student is looking at: a timer left over
+// from the previous question must not overwrite the new one.
+function draftRenderedQuestionId() {
+    const form = document.getElementById('assessment-test-submit-form');
+    const input = form && form.querySelector('input[name="school_assessment_question_id"]');
+    return input ? String(input.value) : null;
+}
+
+function scheduleDraftAutosave(questionId, delayMs) {
+    if (questionId === undefined || questionId === null || questionId === '') return;
+    const id = String(questionId);
+    if (draftAutosaveBlocked()) return;
+    if (questionsAnswer[id]?.status_answer === 'submitted') return;
+    if (id !== draftRenderedQuestionId()) return;
+
+    clearTimeout(draftTimers[id]);
+    draftTimers[id] = setTimeout(function () {
+        delete draftTimers[id];
+        saveDraftAnswer(id);
+    }, delayMs || DRAFT_DEBOUNCE_MS);
+}
+
+// Drop a pending draft for one question without sending it (a submitted row wins).
+function cancelPendingDraft(questionId) {
+    if (questionId === undefined || questionId === null) return;
+    const id = String(questionId);
+    if (draftTimers[id]) {
+        clearTimeout(draftTimers[id]);
+        delete draftTimers[id];
+    }
+}
+
+// Navigation leaves the question now: do not wait for the debounce to elapse.
+function flushDraftAutosave(questionId) {
+    const id = questionId == null ? draftRenderedQuestionId() : String(questionId);
+    if (id == null) return;
+    if (draftTimers[id]) {
+        clearTimeout(draftTimers[id]);
+        delete draftTimers[id];
+    }
+    saveDraftAnswer(id);
+}
+
+function saveDraftAnswer(questionId) {
+    const id = String(questionId);
+    if (draftAutosaveBlocked()) return;
+
+    const existing = questionsAnswer[id];
+    if (existing?.status_answer === 'submitted') return; // never downgrade a submit
+    if (id !== draftRenderedQuestionId()) return;
+
+    const form = document.getElementById('assessment-test-submit-form');
+    if (!form) return;
+    const input = form.querySelector('input[name="answer_value"]');
+    if (!input) return;
+
+    let raw = input.value || '';
+    // essay without a working CKEditor: the text lives only in the raw textarea
+    const essayTextarea = form.querySelector('textarea.editor');
+    if (essayTextarea && draftValueEmpty(raw)) {
+        const rawText = (essayTextarea.value || '').trim();
+        if (rawText !== '') {
+            raw = `<p>${rawText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '</p><p>')}</p>`;
+        }
+    }
+    if (draftValueEmpty(raw)) return;
+
+    const serialized = String(raw).trim();
+    if (draftLastSaved[id] === serialized) return; // identical value: no re-POST
+
+    if (draftInFlight[id]) {
+        draftPendingAgain[id] = true; // coalesce into the request already open
+        return;
+    }
+
+    let parsed = raw;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (err) { /* plain string answer (MCQ, essay HTML): keep as is */ }
+
+    // Optimistic local state so stepping back/reload still shows the draft.
+    questionsAnswer[id] = { ...(existing || {}), status_answer: 'draft', answer_value: parsed };
+    if (cachedFormResponse && cachedFormResponse.questionsAnswer) {
+        cachedFormResponse.questionsAnswer[id] = questionsAnswer[id];
+    }
+
+    draftInFlight[id] = true;
+    draftLastSaved[id] = serialized;
+
+    const formData = new FormData();
+    formData.set('school_assessment_question_id', id);
+    formData.set('answer_value', raw);
+    formData.set('status_answer', 'draft');
+    // Only send a real duration: the server keeps the stored value when the field is absent,
+    // and sending "0" before the question timer has run would wipe an earlier duration.
+    const dur = document.getElementById('answer_duration');
+    const durValue = dur && dur.value != null ? String(dur.value).trim() : '';
+    if (durValue !== '' && Number(durValue) > 0) {
+        formData.set('answer_duration', durValue);
+    }
+
+    $.ajax({
+        url: draftAnswerUrl(),
+        method: 'POST',
+        headers: {
+            'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content'),
+        },
+        data: formData,
+        processData: false,
+        contentType: false,
+        success: function () {
+            delete draftInFlight[id];
+            if (draftPendingAgain[id]) {
+                delete draftPendingAgain[id];
+                saveDraftAnswer(id);
+            }
+        },
+        // Drafts fail silently: the exam must continue and "Simpan Jawaban" still works.
+        error: function () {
+            delete draftInFlight[id];
+            delete draftLastSaved[id]; // allow a retry on the next change
+            delete draftPendingAgain[id];
+        },
+    });
+}
+
+// One delegated listener covers radio/checkbox/select inside the rendered form.
+$(document).on('change', '#assessment-test-submit-form', function () {
+    scheduleDraftAutosave(draftRenderedQuestionId(), DRAFT_DEBOUNCE_MS);
+});
+
+// Essay fallback for a CKEditor that never booted (plain textarea typing).
+$(document).on('input', '#assessment-test-submit-form textarea.editor', function () {
+    scheduleDraftAutosave(draftRenderedQuestionId(), DRAFT_DEBOUNCE_ESSAY_MS);
+});
+
+// Submit form jawaban (Simpan Jawaban; pilihan tersimpan otomatis sebagai draft)
+$(document).on('click', '#btn-submit-save-answer', function (e) {
     e.preventDefault();
 
     const btn = $(this);
@@ -1828,6 +2049,25 @@ $(document).on('click', '#btn-submit-save-answer, #btn-submit-draft-answer', fun
         const rawText = (essayTextarea.value || '').trim();
         if (rawText !== '') {
             answerValueInput.value = `<p>${rawText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '</p><p>')}</p>`;
+        }
+    }
+
+    // Defense: a hydrated draft, or an option whose input state got out of sync,
+    // must not fail "Harap pilih..." while the UI clearly shows a choice.
+    if (answerValueInput && (!answerValueInput.value || answerValueInput.value.trim() === '')) {
+        const formQuestionId = form.querySelector('input[name="school_assessment_question_id"]')?.value;
+        if (formQuestionId) {
+            const checkedOptions = form.querySelectorAll(
+                `input[name="options_value_${formQuestionId}"]:checked, input[name="options_value_${formQuestionId}[]"]:checked`
+            );
+            if (checkedOptions.length) {
+                const isMulti = /\[\]$/.test(checkedOptions[0].name);
+                answerValueInput.value = isMulti
+                    ? JSON.stringify(Array.from(checkedOptions).map((el) => el.value))
+                    : checkedOptions[0].value;
+            } else if (form.querySelector('input[name^="pg_kompleks_"]')) {
+                answerValueInput.value = JSON.stringify(collectPgKompleksAnswer(formQuestionId));
+            }
         }
     }
 
@@ -1858,6 +2098,9 @@ $(document).on('click', '#btn-submit-save-answer, #btn-submit-draft-answer', fun
     }
 
     $('#error-answer_value').text('');
+
+    // A pending draft must never land after the submitted row.
+    cancelPendingDraft(questionId);
 
     saveQuestionDuration();
     stopQuestionTimer();

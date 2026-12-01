@@ -18,6 +18,7 @@ var finalExamDuration = 0;
 var isPageReloading = false;
 var attemptStatusChecked = false;
 var lastCheatReport = 0;
+var lastWarningReport = 0;
 var antiCheatCooldown = true;
 var isWarningModalOpen = false;
 var antiCheatInitialized = false;
@@ -137,6 +138,14 @@ function shouldSkipAntiCheat() {
     return examFinished || examPaused || isPageReloading || antiCheatCooldown || isWarningModalOpen || window.isSelectingFile;
 }
 
+// clipboard guard activity: blocking and reverting must NOT depend on the
+// report cooldown or an open warning modal (the report layer applies its own
+// debounce). A cooldown caused by an earlier strike must never leave pasted
+// text sitting in the answer.
+function clipboardGuardActive() {
+    return !examFinished && !examPaused && !isPageReloading && !window.isSelectingFile;
+}
+
 // ---- fullscreen helpers (standard + webkit) ----
 // iPhone/iPad report fullscreenEnabled=true but refuse documentElement fullscreen,
 // so treat them as "no fullscreen" (no overlay, no fullscreen modal).
@@ -197,20 +206,28 @@ function antiCheatUrl(suffix) {
 }
 
 // ---- strike UI (shared by all reporters) ----
-function showStrikeWarning(res) {
+// reason is optional: the heartbeat path calls this without one and keeps
+// the generic "left the exam page" text. Paste detection gets its own copy
+// because offering "Masuk Fullscreen" after a paste makes no sense.
+function showStrikeWarning(res, reason) {
     isWarningModalOpen = true;
     const maxCount = res.max_count || 5;
+    const isClipboard = reason === 'clipboard_paste' || reason === 'clipboard_bulk_insert';
     Swal.fire({
         icon: 'warning',
-        title: 'Peringatan!',
-        text: `Kamu terdeteksi meninggalkan halaman ujian, batas kesempatan (${res.count}/${maxCount})`,
+        title: isClipboard ? 'Teks tempel terdeteksi' : 'Peringatan!',
+        text: isClipboard
+            ? `Menempel teks ke jawaban tidak diperbolehkan. Pelanggaran (${res.count}/${maxCount})`
+            : `Kamu terdeteksi meninggalkan halaman ujian, batas kesempatan (${res.count}/${maxCount})`,
         allowOutsideClick: false,
         allowEscapeKey: false,
-        confirmButtonText: isFullscreenSupported() ? 'Masuk Fullscreen' : 'Lanjutkan Ujian',
+        confirmButtonText: isClipboard
+            ? 'Lanjutkan Ujian'
+            : (isFullscreenSupported() ? 'Masuk Fullscreen' : 'Lanjutkan Ujian'),
         reverseButtons: true
     }).then(function (result) {
         isWarningModalOpen = false;
-        if (result.isConfirmed) {
+        if (result.isConfirmed && !isClipboard) {
             examStarted = true;
             enterFullscreen();
         }
@@ -349,9 +366,37 @@ function handleHeartbeatResponse(res) {
     }
 }
 
+// ---- screen wake lock: keep the display awake for the whole attempt ----
+// The lock is dropped by the browser whenever the page is hidden, so it is
+// re-requested on visibilitychange (initFocusTracking) as well.
+var wakeLockSentinel = null;
+// startHeartbeat() and visibilitychange -> visible can fire back to back; without this
+// flag both issue a request, and the second sentinel overwrites the first unreleased one.
+var wakeLockPending = false;
+
+function requestWakeLock() {
+    if (!navigator.wakeLock || examFinished || isPageReloading) return;
+    if (wakeLockSentinel || wakeLockPending) return;
+    wakeLockPending = true;
+    navigator.wakeLock.request('screen').then(function (sentinel) {
+        wakeLockPending = false;
+        wakeLockSentinel = sentinel;
+        sentinel.addEventListener('release', function () { wakeLockSentinel = null; });
+    }).catch(function () { wakeLockPending = false; /* unsupported/permission: ignore */ });
+}
+
+function releaseWakeLock() {
+    wakeLockPending = false;
+    if (!wakeLockSentinel) return;
+    try { wakeLockSentinel.release(); } catch (e) {}
+    wakeLockSentinel = null;
+}
+
 // ---- server heartbeat (the most reliable detector on every platform) ----
 function startHeartbeat() {
     if (heartbeatInterval) return;
+
+    requestWakeLock();
 
     heartbeatInterval = setInterval(function () {
         if (examFinished) {
@@ -359,6 +404,20 @@ function startHeartbeat() {
             heartbeatInterval = null;
             updateFullscreenOverlay();
             return;
+        }
+
+        // Reconcile focus state on every tick: some detectors (e.g. Google Lens)
+        // take focus or hide the page without our listeners firing, or suspend JS
+        // entirely. reportCheating is debounced, so a hidden tab reports at most
+        // once per debounce window instead of once per tick.
+        if (document.hidden) {
+            noteFocusLost('visibility_hidden');
+            reportCheating('visibility_hidden');
+        } else if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+            noteFocusLost('window_blur');
+            reportCheating('window_blur');
+        } else {
+            noteFocusReturn();
         }
 
         updateFullscreenOverlay();
@@ -373,7 +432,7 @@ function startHeartbeat() {
             timeout: 8000,
             success: handleHeartbeatResponse
         });
-    }, 10000);
+    }, 1000);
 }
 
 function stopHeartbeat() {
@@ -381,6 +440,7 @@ function stopHeartbeat() {
         clearInterval(heartbeatInterval);
         heartbeatInterval = null;
     }
+    releaseWakeLock();
 }
 
 // ---- attempt status check (one-shot on page load) ----
@@ -408,10 +468,30 @@ function checkAttemptStatus() {
 }
 
 // ---- cheat report: central reporting with cooldown & dedup ----
+// ---- cheat report: central reporting with cooldown & dedup ----
+// builds the report body, merging an optional extra fields object
+function mergeReportData(reason, force, warningOnly, extra) {
+    var data = {
+        reason: reason,
+        force: !!force,
+        warning: !!warningOnly
+    };
+    if (extra && typeof extra === 'object') {
+        for (var key in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, key)) data[key] = extra[key];
+        }
+    }
+    return data;
+}
+
 // force=true bypasses the skip-flags and the 4000ms debounce — used for
 // fullscreen violations where every exit must count.
-// warningOnly=true logs the event without a strike (server stores severity=warning)
-function reportCheating(reason, force, warningOnly) {
+// warningOnly=true logs the event without a strike (server stores severity=warning).
+// extra (optional object) is merged into the AJAX body for extra context
+// (e.g. focus_return + duration_seconds); anything that is not an object is ignored.
+// Warnings use their own debounce and never arm the strike cooldown: an
+// informational bulk-insert warning must not swallow a real clipboard strike.
+function reportCheating(reason, force, warningOnly, extra) {
     reason = reason || 'unspecified';
     if (examFinished || isPageReloading) return false;
     if (!force && shouldSkipAntiCheat()) return false;
@@ -420,12 +500,14 @@ function reportCheating(reason, force, warningOnly) {
 
     // 4000ms cooldown to avoid cascading/duplicate triggers from related events
     // (e.g. visibilitychange + blur + pagehide can all fire within milliseconds)
-    if (!force && now - lastCheatReport < 4000) {
-        return false;
+    if (warningOnly) {
+        if (!force && now - lastWarningReport < 4000) return false;
+        lastWarningReport = now;
+    } else {
+        if (!force && now - lastCheatReport < 4000) return false;
+        lastCheatReport = now;
+        antiCheatCooldown = true;
     }
-
-    lastCheatReport = now;
-    antiCheatCooldown = true;
 
     $.ajax({
         url: antiCheatUrl('report-tab-switch'),
@@ -433,16 +515,12 @@ function reportCheating(reason, force, warningOnly) {
         headers: {
             'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
         },
-        data: {
-            reason: reason,
-            force: !!force,
-            warning: !!warningOnly
-        },
+        data: mergeReportData(reason, force, warningOnly, extra),
         success: function (res) {
             if (examFinished) return;
 
             if (res.status === 'warning') {
-                showStrikeWarning(res);
+                showStrikeWarning(res, reason);
             }
 
             if (res.status === 'blocked') {
@@ -513,19 +591,91 @@ function disableCopyPaste() {
     document.addEventListener("cut", blockUnlessInput);
 }
 
-// ---- clipboard guard: explicit paste + clipboard-like IME bulk insertion ----
+// ---- clipboard guard: explicit paste + clipboard-sized IME commits ----
 // disableCopyPaste() above only blocks when focus is NOT in an input, so paste
 // inside answer fields went undetected. Worse, Gboard (and other Android/iOS
 // keyboards) insert clipboard text through the IME, which fires no `paste`
-// event at all. Two layers:
-//   - explicit paste / insertFromPaste  -> strike (clipboard_paste)
-//   - a long insertText with no recent keystroke -> warning only
-//     (clipboard_bulk_insert): voice typing and predictive text look identical,
-//     so it must never lock the student out.
-var clipboardBulkMinChars = 8;
-var clipboardLastKeyDownAt = 0;
-var clipboardComposing = false;
+// event at all (and may only fire insertCompositionText, which cannot be
+// canceled). Detection therefore works on the SIZE of the inserted text, never
+// on time since the last keypress: Android soft keyboards fire keydown with
+// keyCode 229 before every IME insert, which silently disabled the old gate.
+//
+//   - explicit paste / insertFromPaste          -> strike (clipboard_paste)
+//   - bulk insertText / composition / input delta -> strike + revert
+//   - a smaller multi-word chunk                  -> warning only
+//     (clipboard_bulk_insert)
+//
+// Trade-off, stated explicitly: a multi-word chunk of >= 15 chars is struck and
+// removed, so an IME that commits a whole predictive phrase or a voice-dictation
+// sentence at once is treated like a paste. That is the approved policy; the
+// revert keeps the answer clean and the student can retype. Only short
+// single-word commits (the normal fast-typing shape) are exempt.
+var BULK_STRIKE_MIN = 15; // chars; strike needs >= 15 AND (>= 40 or two words)
+var BULK_WARN_MIN = 8;    // chars; multi-word chunks from here up to the strike rule warn
 var clipboardGuardReady = false;
+var clipboardReverting = false;  // set while our own revert `input` is dispatched
+var clipboardSnapshot = null;    // composition snapshot (see takeAnswerSnapshot)
+var clipboardPendingRevert = null; // deferred revert for a non-cancelable insertText
+var clipboardFieldTexts = [];    // last known text per field (input fallback)
+
+// ---- focus tracking: measure how long the student was away ----
+// The platform layers still report the leave strike at leave time; these
+// helpers only measure the absence and report it once on return
+// (focus_return, no strike). examFinished/isPageReloading suppress reporting.
+var focusLostAt = 0;
+var focusLostReason = null;
+var focusReturnTimer = null;
+var focusTrackingReady = false;
+
+function noteFocusLost(reason) {
+    if (examFinished || isPageReloading || window.isSelectingFile) return;
+    if (focusLostAt) return;            // first leave reason wins
+    focusLostAt = Date.now();
+    focusLostReason = reason;
+}
+
+function noteFocusReturn() {
+    if (!focusLostAt || examFinished || isPageReloading) return;
+    var seconds = Math.round((Date.now() - focusLostAt) / 1000);
+    var reason = focusLostReason || 'visibility_hidden';
+    focusLostAt = 0;
+    focusLostReason = null;
+    if (seconds < 1) return;            // ignore sub-second flickers
+    seconds = Math.min(seconds, 86400);
+    // coalesce visibilitychange + focus firing together into one report
+    clearTimeout(focusReturnTimer);
+    focusReturnTimer = setTimeout(function () {
+        reportCheating(reason, true, true, { focus_return: 1, duration_seconds: seconds });
+    }, 300);
+}
+
+function initFocusTracking() {
+    if (focusTrackingReady) return;
+    focusTrackingReady = true;
+
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            noteFocusLost('visibility_hidden');
+        } else {
+            noteFocusReturn();
+            // browsers drop the screen wake lock when the page is hidden
+            if (heartbeatInterval) requestWakeLock();
+        }
+    });
+
+    window.addEventListener('blur', function () {
+        noteFocusLost('window_blur');
+    });
+
+    // iOS fires pagehide before visibilitychange; keep the platform's reason
+    window.addEventListener('pagehide', function () {
+        noteFocusLost('page_hide');
+    });
+
+    window.addEventListener('focus', function () {
+        noteFocusReturn();
+    });
+}
 
 var CLIPBOARD_TEXT_INPUT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'number', 'password'];
 
@@ -549,22 +699,147 @@ function answerFieldFromEvent(e) {
     return isTextAnswerField(el) ? el : null;
 }
 
-// heuristic: several characters appeared at once with no keypress in the last
-// 500ms -> most likely a clipboard commit through the IME (Gboard commitText).
+// ---- size rules (length delta in characters, never time) ----
 // Android Chrome also delivers ordinary typed words as chunked insertText, so a
 // single short word - or a word plus a trailing space - must never match; the
-// insert must span at least two words (\S\s+\S) or be very long.
-// Composition-based typing is excluded by inputType (insertCompositionText).
-function isClipboardBulkText(data) {
-    if (typeof data !== 'string') return false;
-    if (data.length < clipboardBulkMinChars) return false;
-    if (data.length < 40 && !/\S\s+\S/.test(data)) return false;
-    if (Date.now() - clipboardLastKeyDownAt <= 500) return false;
+// chunk must either be very long (>= 40) or span two words (\S\s+\S) / contain
+// a line break. A line break counts because CKEditor's textContent (used only
+// for the length) flattens block boundaries.
+function bulkInsertKind(chunk, deltaChars) {
+    var length = (typeof deltaChars === 'number' && deltaChars > 0)
+        ? deltaChars
+        : (typeof chunk === 'string' ? chunk.length : 0);
+    if (length < BULK_WARN_MIN) return null;
+    var multiWord = typeof chunk === 'string' && (/\S\s+\S/.test(chunk) || /[\r\n]/.test(chunk));
+    if (length >= BULK_STRIKE_MIN && (length >= 40 || multiWord)) return 'strike';
+    // a single word under 40 chars is normal typing (or one word of voice input)
+    if (multiWord) return 'warn';
+    return null;
+}
+
+// text of an answer field, whatever its kind (plain control vs CKEditor editable)
+function fieldText(el) {
+    if (!el) return '';
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        return typeof el.value === 'string' ? el.value : '';
+    }
+    return typeof el.textContent === 'string' ? el.textContent : '';
+}
+
+// the chunk that appeared between two versions of the same text
+function insertedChunk(previous, current) {
+    if (typeof previous !== 'string' || typeof current !== 'string') return null;
+    if (current.length <= previous.length) return '';
+    var start = 0;
+    var max = Math.min(previous.length, current.length);
+    while (start < max && previous[start] === current[start]) start++;
+    var tail = 0;
+    while (tail < max - start && previous[previous.length - 1 - tail] === current[current.length - 1 - tail]) tail++;
+    return current.slice(start, current.length - tail);
+}
+
+// best raw chunk: the event's own data first (carries newlines), then the diff,
+// then null (callers fall back to the length delta alone)
+function eventChunk(e, previous, current) {
+    if (e && typeof e.data === 'string' && e.data.length) return e.data;
+    var diff = insertedChunk(previous, current);
+    return typeof diff === 'string' && diff.length ? diff : null;
+}
+
+function isRichTextField(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    try {
+        return !!(el.closest && (el.closest('.ck-editor') || el.closest('.ck-editor__editable') || el.closest('.ck')));
+    } catch (e) {
+        return false;
+    }
+}
+
+// same logical answer field (a composition may end on a descendant node)
+function sameAnswerField(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    try {
+        return !!((a.contains && a.contains(b)) || (b.contains && b.contains(a)));
+    } catch (e) {
+        return false;
+    }
+}
+
+function takeAnswerSnapshot(el) {
+    var text = fieldText(el);
+    var value = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.value === 'string'
+        ? el.value
+        : null;
+    var token = null;
+    if (isRichTextField(el)) {
+        var guard = window.assessmentAnswerGuard;
+        if (guard && typeof guard.snapshot === 'function') {
+            try { token = guard.snapshot(el); } catch (e) { token = null; }
+        }
+    }
+    return { el: el, token: token, text: text, textLength: text.length, value: value };
+}
+
+function revertPlainField(el, snapshot) {
+    var value = typeof snapshot.value === 'string' ? snapshot.value : snapshot.text;
+    try { el.value = value; } catch (e) { return; }
+    // the app saves answers on input/change: propagate the corrected value, but
+    // keep the guard from treating its own event as a new insert
+    clipboardReverting = true;
+    try {
+        if (typeof Event === 'function' && typeof el.dispatchEvent === 'function') {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    } catch (e) {
+    } finally {
+        clipboardReverting = false;
+    }
+    try {
+        el.selectionStart = el.selectionEnd = value.length;
+    } catch (e) {}
+}
+
+// returns true when the field was actually restored
+function revertAnswerField(snapshot) {
+    if (!snapshot || !snapshot.el) return false;
+    var el = snapshot.el;
+    if (isRichTextField(el)) {
+        var guard = window.assessmentAnswerGuard;
+        if (guard && typeof guard.revert === 'function' && snapshot.token !== null && snapshot.token !== undefined) {
+            var reverted = false;
+            try { reverted = guard.revert(el, snapshot.token) === true; } catch (e) { return false; }
+            if (reverted) rememberFieldText(el, fieldText(el));
+            return reverted;
+        }
+        return false;
+    }
+    if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+    revertPlainField(el, snapshot);
+    // keep the fallback baseline in sync with the restored text
+    rememberFieldText(el, typeof snapshot.value === 'string' ? snapshot.value : snapshot.text);
     return true;
 }
 
+// Some Android IMEs re-apply the pending commit right after compositionend.
+// One cheap pass: if the field no longer matches what was just restored, put
+// the snapshot back again (no second strike).
+function scheduleRevertVerification(snapshot) {
+    if (!snapshot || !snapshot.el) return;
+    var expected = fieldText(snapshot.el);
+    setTimeout(function () {
+        if (!clipboardGuardActive()) return;
+        if (fieldText(snapshot.el) === expected) return;
+        revertAnswerField(snapshot);
+    }, 0);
+}
+
 function handleClipboardPaste(e) {
-    if (shouldSkipAntiCheat()) return;
+    // block independently of the report state: a paste during the 4s report
+    // cooldown or with a warning modal open must still not land in the answer
+    // (reportCheating applies its own debounce and may skip the strike)
+    if (!clipboardGuardActive()) return;
     if (!answerFieldFromEvent(e)) return;
 
     var dt = e.clipboardData;
@@ -583,8 +858,9 @@ function handleClipboardPaste(e) {
 }
 
 function handleClipboardBeforeInput(e) {
-    if (shouldSkipAntiCheat()) return;
-    if (!answerFieldFromEvent(e)) return;
+    if (!clipboardGuardActive()) return;
+    var el = answerFieldFromEvent(e);
+    if (!el) return;
 
     // image pasted via the IME/engine as beforeinput: let the CKEditor image
     // warning in the student form handle it (mirrors the paste path)
@@ -599,22 +875,134 @@ function handleClipboardBeforeInput(e) {
         return;
     }
 
-    if (e.inputType === 'insertText' && isClipboardBulkText(e.data)) {
-        // warning only, and never preventDefault: legitimate fast typing must work.
-        // No composing check here: Gboard can wrap a clipboard commit in
-        // composition start/end, and real composition arrives as
-        // insertCompositionText (never insertText).
+    // insertCompositionText cannot be canceled; the composition handlers
+    // (snapshot + delta on compositionend) cover that Gboard path instead.
+    if (e.inputType !== 'insertText' || typeof e.data !== 'string') return;
+
+    var kind = bulkInsertKind(e.data, e.data.length);
+    if (kind === 'warn') {
+        reportCheating('clipboard_bulk_insert', false, true);
+        return;
+    }
+    if (kind !== 'strike') return;
+
+    if (e.cancelable === false) {
+        // some engines refuse to cancel insertText: do not claim a block -
+        // snapshot now, then let the input handler revert after the DOM change
+        clipboardPendingRevert = takeAnswerSnapshot(el);
+        return;
+    }
+
+    // cancelable, so clipboard text never lands; no revert needed
+    e.preventDefault();
+    reportCheating('clipboard_paste');
+}
+
+// Gboard may deliver the clipboard commit as a composition that ends with the
+// whole chunk in the field. Snapshot on start, compare text length on end.
+// Gated by clipboardGuardActive(), never by the report cooldown: the revert
+// must happen even when the strike itself is debounced or suppressed.
+function handleClipboardCompositionStart(e) {
+    clipboardSnapshot = null;
+    if (!clipboardGuardActive()) return;
+    var el = answerFieldFromEvent(e);
+    if (!el) return;
+    clipboardSnapshot = takeAnswerSnapshot(el);
+}
+
+function handleClipboardCompositionEnd(e) {
+    var snapshot = clipboardSnapshot;
+    clipboardSnapshot = null;
+    if (!snapshot) return;
+    if (!clipboardGuardActive()) return;
+
+    var el = answerFieldFromEvent(e);
+    if (!sameAnswerField(el, snapshot.el)) return;
+
+    var text = fieldText(snapshot.el);
+    var delta = text.length - snapshot.textLength;
+    var kind = bulkInsertKind(eventChunk(e, snapshot.text, text), delta);
+    if (!kind) return;
+
+    if (kind === 'strike') {
+        revertAnswerField(snapshot);
+        scheduleRevertVerification(snapshot);
+        reportCheating('clipboard_paste');
+    } else {
         reportCheating('clipboard_bulk_insert', false, true);
     }
 }
 
-// fallback for engines without beforeinput (older WebView); browsers that do
-// fire beforeinput set e.inputType, so this never double-reports
+function rememberFieldText(el, text) {
+    for (var i = 0; i < clipboardFieldTexts.length; i++) {
+        if (clipboardFieldTexts[i].el === el) { clipboardFieldTexts[i].text = text; return; }
+    }
+    clipboardFieldTexts.push({ el: el, text: text });
+    if (clipboardFieldTexts.length > 50) clipboardFieldTexts.shift();
+}
+
+function lastFieldText(el) {
+    for (var i = 0; i < clipboardFieldTexts.length; i++) {
+        if (clipboardFieldTexts[i].el === el) return clipboardFieldTexts[i].text;
+    }
+    return null;
+}
+
+// seeds the baseline so the first insert into a freshly focused field is caught
+function handleClipboardFocus(e) {
+    var el = answerFieldFromEvent(e);
+    if (el) rememberFieldText(el, fieldText(el));
+}
+
+// fallback for engines that fire neither beforeinput nor composition (older
+// WebView); browsers that do fire beforeinput set e.inputType, so this never
+// double-reports. Also refreshes the baseline for those engines, and performs
+// the deferred revert of a non-cancelable insertText.
 function handleClipboardInput(e) {
+    if (clipboardReverting) {
+        // our own revert event: refresh the baseline so the next insert is
+        // measured against the restored text, not the rejected chunk
+        var restoring = answerFieldFromEvent(e);
+        if (restoring) rememberFieldText(restoring, fieldText(restoring));
+        return;
+    }
+    var el = answerFieldFromEvent(e);
+    if (!el) return;
+
+    var text = fieldText(el);
+    var previous = lastFieldText(el);
+    rememberFieldText(el, text);
+
+    // non-cancelable insertText strike deferred from beforeinput
+    var pending = clipboardPendingRevert;
+    if (pending) {
+        clipboardPendingRevert = null;
+        if (sameAnswerField(el, pending.el) && clipboardGuardActive()) {
+            var grew = text.length - pending.textLength;
+            if (grew >= BULK_WARN_MIN && bulkInsertKind(eventChunk(e, pending.text, text), grew) === 'strike') {
+                revertAnswerField(pending);
+                scheduleRevertVerification(pending);
+                reportCheating('clipboard_paste');
+                return;
+            }
+        }
+    }
+
     if (e.inputType) return;
-    if (shouldSkipAntiCheat()) return;
-    if (!answerFieldFromEvent(e)) return;
-    if (!clipboardComposing && isClipboardBulkText(e.data)) {
+    if (!clipboardGuardActive()) return;
+    if (previous === null) return;
+
+    var delta = text.length - previous.length;
+    if (delta <= 0) return;
+    var kind = bulkInsertKind(eventChunk(e, previous, text), delta);
+    if (!kind) return;
+
+    if (kind === 'strike') {
+        var snapshot = { el: el, token: null, text: previous, textLength: previous.length, value: previous };
+        revertAnswerField(snapshot);
+        scheduleRevertVerification(snapshot);
+        reportCheating('clipboard_paste');
+    } else {
         reportCheating('clipboard_bulk_insert', false, true);
     }
 }
@@ -623,15 +1011,9 @@ function initClipboardGuard() {
     if (clipboardGuardReady) return;
     clipboardGuardReady = true;
 
-    document.addEventListener('keydown', function () {
-        clipboardLastKeyDownAt = Date.now();
-    }, true);
-    document.addEventListener('compositionstart', function () {
-        clipboardComposing = true;
-    }, true);
-    document.addEventListener('compositionend', function () {
-        clipboardComposing = false;
-    }, true);
+    document.addEventListener('compositionstart', handleClipboardCompositionStart, true);
+    document.addEventListener('compositionend', handleClipboardCompositionEnd, true);
+    document.addEventListener('focusin', handleClipboardFocus, true);
 
     document.addEventListener('paste', handleClipboardPaste, true);
     document.addEventListener('beforeinput', handleClipboardBeforeInput, true);
@@ -784,6 +1166,7 @@ function initAntiCheatSystem() {
     disableRightClick();
     disableTextSelection();
     initClipboardGuard();
+    initFocusTracking();
 
     // Overlay the exam while fullscreen is not active (fullscreen-capable devices)
     ensureFullscreenOverlay();

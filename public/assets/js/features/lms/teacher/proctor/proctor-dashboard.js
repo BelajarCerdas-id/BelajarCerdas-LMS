@@ -6,7 +6,9 @@
     if (!root) return;
 
     const cfg = root.dataset;
+    // Approver flag covers both unlock and entry-revocation; administrators only get unlock (backend grants that alone).
     const canApprove = cfg.canApprove === '1';
+    const canApproveUnlock = canApprove || cfg.isAdmin === '1';
     const isGuru = cfg.isGuru === '1';
     // The page's own school segment: actions on cards without school context (legacy payloads) fall back to it.
     const pageSchool = { name: cfg.schoolName, id: cfg.schoolId };
@@ -17,10 +19,23 @@
     let ws = null;
     let snapshotTimer = null;
     let renderTimer = null;
+    // The token is issued per page load and scoped to the exams known then; a short-lived socket
+    // reconnects with a fresh token so exams created after the page opened still deliver events.
+    let tokenRefreshTimer = null;
+    let hiddenSince = null; // epoch ms the tab was hidden; a long absence also forces a fresh token
+    const TOKEN_REFRESH_MS = 4 * 60 * 1000; // well inside the 10-minute token TTL
+    const LONG_HIDDEN_MS = 60 * 1000;
     let sortMode = 'status';
     let autoAdmit = false; // per-school auto-admit; older snapshots omit the field
     let autoStart = false; // per-school schedule auto-start; older snapshots omit the field
-    const blinkKeys = new Set();
+    // Row blinks are color-coded by cause: routine traffic is green, a cheating attempt flashes red.
+    const blinkKinds = new Map(); // key -> 'heartbeat' | 'answer' | 'cheat'
+
+    // Only one kind may be on a row at a time; the harness has no classList.remove, so strip by name.
+    function clearBlinkClasses(row) {
+        row.className = row.className.replace(/\bproctor-blink-(?:heartbeat|answer|cheat)\b/g, '').trim();
+        delete row.dataset.blinkToken;
+    }
 
     const REASONS = {
         devtools_open: 'membuka developer tools',
@@ -107,22 +122,38 @@
         renderTimer = setTimeout(() => { renderTimer = null; render(); }, 150);
     }
 
+    // Status/notice and the live answering progress share the Info cell: a strike must not hide
+    // "Menjawab 12/40", and an answer save must not hide the last violation.
     function noticeOf(s) {
-        if (s.attempt_paused && s.status === 'in_progress') return 'Dijeda guru (khusus siswa ini)';
-        if (s.status === 'cheating') return s.unlock_request_id ? 'Menunggu persetujuan buka kunci' : 'Terkunci';
-        if (s.status === 'waiting') return 'Menunggu izin masuk dari guru';
-        if (s.status === 'denied') return s.revocation_pending ? 'Menunggu PIC menyetujui pembatalan tolakan' : 'Tidak diizinkan mengikuti ujian ini';
-        if (s.notice) return s.notice;
-        if (s.count) return `Pindah tab (${s.count}/${s.limit})`;
-        return '';
+        const parts = [];
+        if (s.attempt_paused && s.status === 'in_progress') parts.push('Dijeda guru (khusus siswa ini)');
+        else if (s.status === 'cheating') parts.push(s.unlock_request_id ? 'Menunggu persetujuan buka kunci' : 'Terkunci');
+        else if (s.status === 'waiting') parts.push('Menunggu izin masuk dari guru');
+        else if (s.status === 'denied') parts.push(s.revocation_pending ? 'Menunggu PIC menyetujui pembatalan tolakan' : 'Tidak diizinkan mengikuti ujian ini');
+        else if (s.notice) parts.push(s.notice);
+        else if (s.count) parts.push(`Pindah tab (${s.count}/${s.limit})`);
+        if (s.answerInfo) parts.push(s.answerInfo);
+        if (s.awayInfo) parts.push(s.awayInfo);
+        return parts.filter(Boolean).join(' · ');
     }
 
     let filterDate = null; // null -> today, the server default
+    // The 30 s safety poll must not rebuild the DOM (and the buttons under the cursor) when nothing changed.
+    let lastSnapshotJson = null;
 
     async function loadSnapshot() {
         const url = filterDate ? `${cfg.snapshotUrl}?date=${encodeURIComponent(filterDate)}` : cfg.snapshotUrl;
         const { ok, body } = await api(url);
         if (!ok) return setStatus('Gagal memuat data siswa.');
+        const json = JSON.stringify(body);
+        if (json === lastSnapshotJson) {
+            // unchanged payload: never re-trigger a blink, but drop classes whose window has ended
+            document.querySelectorAll('.proctor-blink-heartbeat, .proctor-blink-answer, .proctor-blink-cheat').forEach((row) => {
+                if (!blinkKinds.has(row.dataset.studentKey)) clearBlinkClasses(row);
+            });
+            return;
+        }
+        lastSnapshotJson = json;
         applySnapshot(body);
         render();
     }
@@ -134,6 +165,7 @@
         filterDate = /^\d{4}-\d{2}-\d{2}$/.test(value || '') && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime())
             ? value
             : null;
+        lastSnapshotJson = null; // an equal payload for another date is still a different view
         const link = document.getElementById('proctor-timeline-link');
         if (link) link.href = filterDate ? `${cfg.timelineUrl}?date=${encodeURIComponent(filterDate)}` : cfg.timelineUrl;
         loadSnapshot();
@@ -143,6 +175,20 @@
         const input = document.getElementById('proctor-date');
         if (!input) return;
         input.addEventListener('change', () => setDateFilter(input.value));
+    }
+
+    // Snapshot-side mirror of the WS violation toasts. `before` is the last local row (which live
+    // events mutate), so a strike that already toasted does not toast again on the next snapshot.
+    function snapshotToast(before, after) {
+        if (!before) {
+            if (after.status === 'cheating') enqueueToast(after.attempt_id || after.key, after.student_name || 'Siswa', 'Terkunci');
+            return;
+        }
+        if (before.status !== 'cheating' && after.status === 'cheating') {
+            enqueueToast(after.attempt_id || after.key, after.student_name || 'Siswa', 'Terkunci');
+        } else if ((after.count || 0) > (before.count || 0)) {
+            enqueueToast(after.attempt_id || after.key, after.student_name || 'Siswa', `Pindah tab (${after.count}/${after.limit})`);
+        }
     }
 
     function applySnapshot(body) {
@@ -155,15 +201,28 @@
 
         for (const [key, before] of students) {
             const after = next.get(key);
-            if (after && rowChanged(before, after)) blinkKeys.add(key);
-            else if (!after) blinkKeys.delete(key);
+            if (after && rowChanged(before, after)) {
+                // a row that just got locked is a cheating event, everything else is routine
+                blinkKinds.set(key, after.status === 'cheating' && before.status !== 'cheating' ? 'cheat' : 'answer');
+            } else if (!after) blinkKinds.delete(key);
+            // A missed frame must not cost the teacher the toast: the snapshot is a fallback for
+            // the WS path. Counts compare against the last snapshot, so an event already counted
+            // locally (strike sets s.count) stays silent here.
+            if (after) snapshotToast(before, after);
         }
-        for (const key of next.keys()) {
-            if (!students.has(key)) blinkKeys.add(key);
+        for (const [key, after] of next) {
+            if (students.has(key)) continue;
+            blinkKinds.set(key, 'answer');
+            // a locked student already in the snapshot when the page (re)loads still deserves a toast
+            if (after.status === 'cheating') snapshotToast(null, after);
         }
         const notices = new Map([...students].filter(([, s]) => s.notice).map(([k, s]) => [k, s.notice]));
+        // answering progress is only known from live events, so a snapshot must not wipe it
+        const progress = new Map([...students].filter(([, s]) => s.answerInfo).map(([k, s]) => [k, s.answerInfo]));
+        // focus-loss duration also only comes from live events
+        const away = new Map([...students].filter(([, s]) => s.awayInfo).map(([k, s]) => [k, s.awayInfo]));
         students.clear();
-        next.forEach((v, k) => students.set(k, { ...v, notice: notices.get(k) }));
+        next.forEach((v, k) => students.set(k, { ...v, notice: notices.get(k), answerInfo: progress.get(k), awayInfo: away.get(k) }));
     }
 
     function rowChanged(a, b) {
@@ -190,12 +249,35 @@
     }
 
     // Re-render replaces the DOM; blinking is a CSS animation that restarts when the node is created.
+    // A row can blink again without being rebuilt, so each blink re-applies the class with a forced
+    // reflow and stamps a token: the cleanup timer must not strip a class added by a later blink.
+    let blinkSeq = 0;
+
+    function markBlink(row, kind = 'answer') {
+        // only one kind per row: clear every variant before adding the current one
+        clearBlinkClasses(row);
+        void row.offsetWidth;
+        blinkSeq += 1;
+        row.dataset.blinkToken = String(blinkSeq);
+        row.classList.add(`proctor-blink-${kind}`);
+        return row.dataset.blinkToken;
+    }
+
     function applyBlink() {
-        blinkKeys.forEach((key) => {
+        if (!blinkKinds.size) return;
+        const tokens = new Map();
+        blinkKinds.forEach((kind, key) => {
             const row = document.querySelector(`[data-student-key="${CSS.escape(key)}"]`);
-            if (row) row.classList.add('proctor-blink');
+            if (row) tokens.set(row, markBlink(row, kind));
         });
-        if (blinkKeys.size) setTimeout(() => blinkKeys.clear(), 4000);
+        // schedule even when no row matched (overview open, another exam): otherwise the keys leak
+        setTimeout(() => {
+            tokens.forEach((token, row) => {
+                if (row.dataset.blinkToken !== token) return;
+                clearBlinkClasses(row);
+            });
+            blinkKinds.clear();
+        }, 4000);
     }
 
     function openExam(id) { location.hash = `ujian-${id}`; }
@@ -445,16 +527,40 @@
         const info = document.createElement('td');
         info.className = 'py-2 pr-3 text-gray-600';
         info.textContent = noticeOf(s);
-        if (s.count) info.textContent = `Pindah tab (${s.count}/${s.limit}): ${noticeOf(s)}`;
         tr.append(info);
 
         const hb = document.createElement('td');
         hb.className = 'py-2 pr-3 text-gray-600 whitespace-nowrap';
-        hb.textContent = s.last_heartbeat_at ? new Date(s.last_heartbeat_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+        hb.textContent = heartbeatLabel(s);
+        hb.title = heartbeatTitle(s);
         tr.append(hb);
 
         const actions = document.createElement('td');
         actions.className = 'py-2 pr-3';
+        actions.append(actionsBoxEl(s));
+        tr.append(actions);
+        return tr;
+    }
+
+    // Relative label; the absolute clock time stays in the cell's title tooltip.
+    function heartbeatLabel(s) {
+        if (!s.last_heartbeat_at) return '—';
+        var t = new Date(s.last_heartbeat_at).getTime();
+        if (!isFinite(t)) return '—';
+        var secs = Math.max(0, Math.round((Date.now() - t) / 1000));
+        if (secs < 60) return `${secs} dtk lalu`;
+        var mins = Math.floor(secs / 60);
+        if (mins < 60) return `${mins} mnt lalu`;
+        var hours = Math.floor(mins / 60);
+        if (hours < 24) return `${hours} jam lalu`;
+        return new Date(t).toLocaleDateString('id-ID');
+    }
+
+    function heartbeatTitle(s) {
+        return s.last_heartbeat_at ? new Date(s.last_heartbeat_at).toLocaleString('id-ID') : '';
+    }
+
+    function actionsBoxEl(s) {
         const box = document.createElement('div');
         box.className = 'flex flex-wrap gap-2';
         box.dataset.role = 'actions';
@@ -464,13 +570,14 @@
             box.append(button('Tolak', 'bg-gray-200 hover:bg-gray-300 text-gray-800', () => decideEntries([{ request_id: s.entry_request_id, approve: false }], exam)));
         } else if (s.status === 'cheating') {
             if (s.unlock_request_id && s.unlock_expires_at && new Date(s.unlock_expires_at) > Date.now()) {
-                if (canApprove) {
+                if (canApproveUnlock) {
                     box.append(button('Setujui', 'bg-green-600 hover:bg-green-700 text-white', () => resolveUnlock(s, 'approve')));
                     box.append(button('Tolak', 'bg-gray-200 hover:bg-gray-300 text-gray-800', () => resolveUnlock(s, 'deny')));
-                    const span = document.createElement('span');
-                    span.className = 'text-sm text-amber-700 self-center';
+                    // fixed width: the digits dropping (30 -> 9) must not reflow the row and slide the buttons
+                    const left = Math.ceil((new Date(s.unlock_expires_at).getTime() - Date.now()) / 1000);
+                    const span = text('span', `Sisa ${Math.max(0, left)} detik`,
+                        'text-sm text-amber-700 self-center whitespace-nowrap tabular-nums text-right w-30 shrink-0', 'countdown');
                     box.append(span);
-                    box.dataset.role = 'actions';
                     box.dataset.expiresAt = new Date(s.unlock_expires_at).getTime();
                 }
             } else {
@@ -493,15 +600,13 @@
                 box.append(button('Hentikan', 'bg-red-600 hover:bg-red-700 text-white', () => confirmTerminate(s)));
             }
         }
-        actions.append(box);
-        tr.append(actions);
-        return tr;
+        return box;
     }
 
     function button(label, classes, onClick) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = `px-3 py-1.5 rounded-lg text-sm font-medium ${classes}`;
+        b.className = `px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap ${classes}`;
         b.textContent = label;
         b.addEventListener('click', onClick);
         return b;
@@ -672,16 +777,115 @@
         });
     }
 
+    // "Terakhir aktif" ticks every second: only the visible cells are rewritten, never the table.
+    setInterval(() => {
+        document.querySelectorAll('[data-student-key]').forEach((tr) => {
+            const s = students.get(tr.dataset.studentKey);
+            const cell = tr.children[3];
+            if (!s || !cell) return;
+            cell.textContent = heartbeatLabel(s);
+            cell.title = heartbeatTitle(s);
+        });
+    }, 1000);
+
     // Countdown for pending unlock requests; the server enforces the deadline, this only shows it.
     setInterval(() => {
         document.querySelectorAll('[data-role="actions"][data-expires-at]').forEach((box) => {
             const left = Math.ceil((Number(box.dataset.expiresAt) - Date.now()) / 1000);
-            const label = box.querySelector('span.text-amber-700');
+            const label = box.querySelector('[data-role="countdown"]');
             if (!label) return;
             if (left <= 0) return scheduleSnapshot();
             label.textContent = `Sisa ${left} detik`;
         });
     }, 500);
+
+    // ---- live violation toasts: WS only, never a snapshot ----
+    // One container, created by the first toast so an idle dashboard adds no node.
+    let toastBox = null;
+    const toasts = [];
+    // Per attempt, only the latest message survives; a strike followed by a block shows "Terkunci".
+    const toastQueue = new Map(); // attempt_id -> { name, message }
+    let toastTimer = null;
+    const TOAST_LIFETIME = 4000;
+    const TOAST_GAP = 1000;
+    const TOAST_MAX = 4;
+
+    // A hidden or unfocused tab must not pop toasts nobody sees: queue them and wait for focus.
+    function pageActive() {
+        return !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+    }
+
+    function enqueueToast(attemptId, name, message) {
+        // re-insert so Map order reflects recency: the cap drops the oldest attempt, not the oldest key
+        if (toastQueue.has(attemptId)) toastQueue.delete(attemptId);
+        toastQueue.set(attemptId, { name, message });
+        if (!pageActive()) return;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(flushToasts, TOAST_GAP);
+    }
+
+    function flushToasts() {
+        toastTimer = null;
+        // the page may have lost focus while the debounce ran: keep the queue for the focus resume
+        if (!pageActive()) return;
+        const items = [...toastQueue.values()].slice(-TOAST_MAX);
+        toastQueue.clear();
+        items.forEach((t) => pushToast(t.name, t.message));
+    }
+
+    // Focus returns: start the debounce again and let the buffered attempts through.
+    function resumeToasts() {
+        if (!toastQueue.size || !pageActive()) return;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(flushToasts, TOAST_GAP);
+    }
+
+    function syncToasts() {
+        toastBox.replaceChildren(...toasts);
+    }
+
+    function pushToast(name, message) {
+        if (!toastBox) {
+            toastBox = document.createElement('div');
+            toastBox.id = 'proctor-toasts';
+            toastBox.setAttribute('aria-live', 'polite');
+            toastBox.style.cssText = 'position:fixed;top:1rem;right:1rem;z-index:60;display:flex;flex-direction:column;gap:.5rem;max-width:22rem;pointer-events:none;';
+            (document.body || document.documentElement).appendChild(toastBox);
+        }
+        // the newest toast wins; the oldest visible one makes room
+        if (toasts.length >= TOAST_MAX) toasts.shift();
+
+        const card = document.createElement('div');
+        card.className = 'rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 shadow-lg';
+        card.dataset.role = 'proctor-toast';
+        const who = document.createElement('span');
+        who.className = 'font-semibold text-gray-900';
+        who.textContent = name;
+        const what = document.createElement('span');
+        what.textContent = ` ${message}`;
+        card.append(who, what);
+
+        toasts.push(card);
+        syncToasts();
+        // a toast leaves on its own; the safety poll never touches it
+        setTimeout(() => {
+            const i = toasts.indexOf(card);
+            if (i === -1) return;
+            toasts.splice(i, 1);
+            syncToasts();
+        }, TOAST_LIFETIME);
+    }
+
+    // A saved answer is routine: refresh the row's cells and keep the progress in the Info cell.
+    // No toast: only violations and locks are worth interrupting the teacher for.
+    function answerSaved(e) {
+        const row = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id) : null;
+        if (!row) return; // another school/date: the next snapshot brings it in
+        row.last_heartbeat_at = e.at || row.last_heartbeat_at;
+        row.answerInfo = `Menjawab ${e.answered}/${e.total}${e.status_answer === 'draft' ? ' (draft)' : ''}`;
+        blinkKinds.set(row.key, 'answer');
+        refreshRow(row, false, 'answer'); // green blip + progress; no actions rebuild
+    }
 
     function onEvent(e) {
         if (e.type === 'resync') return scheduleSnapshot();
@@ -709,32 +913,97 @@
             return scheduleSnapshot();
         }
 
+        // Unlock events carry their own payload, so the request row (buttons, countdown) and the
+        // resolved row flip at once instead of waiting for the next snapshot.
+        if (e.type === 'unlock_requested' || e.type === 'unlock_resolved') {
+            const row = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id) : null;
+            if (!row) return scheduleSnapshot();
+            blinkKinds.set(row.key, 'answer');
+            if (e.type === 'unlock_requested') {
+                row.unlock_request_id = e.request_id;
+                row.unlock_expires_at = e.expires_at;
+            } else {
+                if (e.status === 'approved') {
+                    row.status = 'in_progress';
+                    // strikes/blocks leave a stale notice that applySnapshot would keep re-importing
+                    row.notice = null;
+                }
+                row.unlock_request_id = null;
+                row.unlock_expires_at = null;
+            }
+            refreshRow(row, true);
+            return scheduleSnapshot();
+        }
+
+        // Answer saves arrive per keystroke batch: throttle the toast, never reload the snapshot.
+        if (e.type === 'answer_saved') return answerSaved(e);
+
+        // On return the student reports how long it was away. Display only: the strike was already
+        // recorded when they left, so no toast, no blink and no snapshot of its own.
+        if (e.type === 'focus_duration') {
+            const row = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id) : null;
+            if (!row) return; // unknown attempt: nothing to update, the poll covers it
+            const seconds = Number(e.duration_seconds);
+            if (!Number.isFinite(seconds) || seconds < 0) return;
+            row.awayInfo = `Keluar ${Math.round(seconds)} dtk`;
+            return refreshRow(row, false, false);
+        }
+
         const key = e.attempt_id ? [...students.values()].find((s) => s.attempt_id === e.attempt_id)?.key : null;
         if (!key) return scheduleSnapshot();
-        blinkKeys.add(key);
 
         const s = students.get(key);
         if (e.type === 'strike') {
+            s.count = e.count;
+            s.limit = e.limit;
             s.notice = `Pindah tab (${e.count}/${e.limit}): ${reasonLabel(e.reason)}`;
-        } else if (e.type === 'warning') {
-            s.notice = `Peringatan: ${reasonLabel(e.reason)}`;
-        } else if (e.type === 'blocked') {
-            s.notice = 'Terkunci';
+            blinkKinds.set(key, 'cheat');
+            refreshRow(s, false, 'cheat');
+            enqueueToast(e.attempt_id ?? key, s.student_name || 'Siswa', `Pindah tab (${e.count}/${e.limit}) · ${reasonLabel(e.reason)}`);
+            // the server may flip the status to cheating once the limit is reached
+            return scheduleSnapshot();
         }
+        if (e.type === 'warning') {
+            // no snapshot: a warning alone must not create traffic
+            s.notice = `Peringatan: ${reasonLabel(e.reason)}`;
+            blinkKinds.set(key, 'cheat');
+            refreshRow(s, false, 'cheat');
+            enqueueToast(e.attempt_id ?? key, s.student_name || 'Siswa', `Peringatan · ${reasonLabel(e.reason)}`);
+            return;
+        }
+        if (e.type === 'blocked') {
+            // keep the local count in step with the frame: a later snapshot with the same count stays silent
+            s.count = e.count != null ? e.count : s.count;
+            s.limit = e.limit != null ? e.limit : s.limit;
+            s.notice = 'Terkunci';
+            s.status = 'cheating';
+            blinkKinds.set(key, 'cheat');
+            refreshRow(s, true, 'cheat');
+            enqueueToast(e.attempt_id ?? key, s.student_name || 'Siswa', 'Terkunci');
+            return scheduleSnapshot();
+        }
+        if (e.type === 'heartbeat') {
+            // keeps "Terakhir aktif" live without snapshots; a faint double green blip, not a strike flash
+            s.last_heartbeat_at = e.at;
+            blinkKinds.set(key, 'heartbeat');
+            return refreshRow(s, false, 'heartbeat');
+        }
+        blinkKinds.set(key, 'answer');
         refreshRow(s);
     }
 
     function markBlinkByUser(assessmentId, userId) {
         const row = [...students.values()].find((s) => s.assessment_id === assessmentId && s.user_id === userId);
-        if (row) blinkKeys.add(row.key);
+        if (row) blinkKinds.set(row.key, 'answer');
     }
 
     function markBlinkByAttempt(attemptId) {
         const row = [...students.values()].find((s) => s.attempt_id === attemptId);
-        if (row) blinkKeys.add(row.key);
+        if (row) blinkKinds.set(row.key, 'answer');
     }
 
-    function refreshRow(s) {
+    // blink is false (no flash), or a kind: 'answer' for routine traffic, 'cheat' for violations.
+    function refreshRow(s, withActions, blink = 'answer') {
         const tr = document.querySelector(`[data-student-key="${CSS.escape(s.key)}"]`);
         if (!tr) return renderSoon();
 
@@ -743,7 +1012,42 @@
         const badge = cells[1].firstElementChild;
         badge.textContent = STATUS_LABEL[s.status] || s.status;
         badge.className = `text-xs px-2 py-1 rounded-full ${s.status === 'cheating' ? 'bg-red-100 text-red-800' : s.status === 'in_progress' ? 'bg-green-100 text-green-800' : s.status === 'waiting' ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-700'}`;
-        tr.classList.add('proctor-blink');
+        cells[3].textContent = heartbeatLabel(s);
+        cells[3].title = heartbeatTitle(s);
+        // status transitions change which controls apply (unlock buttons, pause/stop), not just text
+        if (withActions) cells[4].replaceChildren(actionsBoxEl(s));
+        // re-stamps the token so an earlier cleanup timer leaves this blink alone
+        if (blink !== false) markBlink(tr, blink);
+    }
+
+    // A fresh token is the only way a newly created exam enters the socket scope: close and let
+    // onclose reconnect. The timer is cleared whenever the socket itself closes.
+    function scheduleTokenRefresh(sock) {
+        if (tokenRefreshTimer) clearTimeout(tokenRefreshTimer);
+        tokenRefreshTimer = setTimeout(() => {
+            tokenRefreshTimer = null;
+            try { sock.close(); } catch (_) { /* already gone */ }
+        }, TOKEN_REFRESH_MS);
+    }
+
+    // A tab left hidden for long enough may have missed events; drop the socket so the reconnect
+    // carries a fresh token. A short blur does nothing, so focus does not cause a reconnect loop.
+    function refreshAfterLongAway() {
+        if (hiddenSince === null || document.hidden) return;
+        const away = Date.now() - hiddenSince;
+        hiddenSince = null;
+        if (away <= LONG_HIDDEN_MS) return;
+        if (tokenRefreshTimer) { clearTimeout(tokenRefreshTimer); tokenRefreshTimer = null; }
+        try { if (ws) ws.close(); } catch (_) { /* already gone */ }
+    }
+
+    function onVisibilityChange() {
+        if (document.hidden) {
+            if (hiddenSince === null) hiddenSince = Date.now();
+            return;
+        }
+        resumeToasts();
+        refreshAfterLongAway();
     }
 
     async function connect() {
@@ -754,10 +1058,17 @@
         }
 
         const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-        ws = new WebSocket(`${scheme}://${location.host}${body.url}?token=${encodeURIComponent(body.token)}`);
-        ws.onopen = () => { setStatus('Terhubung. Pembaruan langsung aktif.'); loadSnapshot(); };
-        ws.onmessage = (msg) => { try { onEvent(JSON.parse(msg.data)); } catch (_) { /* ignore malformed frame */ } };
-        ws.onclose = () => { setStatus('Koneksi terputus. Menghubungkan ulang...'); setTimeout(connect, 2000); };
+        const sock = new WebSocket(`${scheme}://${location.host}${body.url}?token=${encodeURIComponent(body.token)}`);
+        ws = sock;
+        sock.onopen = () => { setStatus('Terhubung. Pembaruan langsung aktif.'); loadSnapshot(); scheduleTokenRefresh(sock); };
+        sock.onmessage = (msg) => { try { onEvent(JSON.parse(msg.data)); } catch (_) { /* ignore malformed frame */ } };
+        sock.onclose = () => {
+            // a socket replaced after its own close must not clear the live socket's timer or reconnect twice
+            if (ws !== sock) return;
+            if (tokenRefreshTimer) { clearTimeout(tokenRefreshTimer); tokenRefreshTimer = null; }
+            setStatus('Koneksi terputus. Menghubungkan ulang...');
+            setTimeout(connect, 2000);
+        };
     }
 
     function setupApprovers() {
@@ -790,6 +1101,9 @@
     setInterval(loadSnapshot, 30000);
 
     window.addEventListener('hashchange', render);
+    // Toasts buffered while the tab was hidden or unfocused start their debounce on return.
+    window.addEventListener('focus', () => { resumeToasts(); refreshAfterLongAway(); });
+    document.addEventListener('visibilitychange', onVisibilityChange);
     setupApprovers();
     setupDateFilter();
     connect();

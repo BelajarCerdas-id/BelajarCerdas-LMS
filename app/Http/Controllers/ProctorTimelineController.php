@@ -155,7 +155,9 @@ class ProctorTimelineController extends Controller
                 'at' => $v->created_at->timezone('Asia/Jakarta')->format('d M Y H:i:s'),
                 'ts' => $v->created_at->timestamp,
                 'source' => 'siswa',
-                'label' => ($v->severity === 'warning' ? 'Peringatan: ' : 'Pelanggaran: ').(self::REASON_LABELS[$v->reason] ?? $v->reason),
+                'label' => ($v->severity === 'warning' ? 'Peringatan: ' : 'Pelanggaran: ')
+                    .(self::REASON_LABELS[$v->reason] ?? $v->reason)
+                    .($v->duration_seconds !== null ? " ({$v->duration_seconds} dtk)" : ''),
                 'actor' => null,
                 'actor_role' => null,
                 'student' => $names[$v->student_id] ?? 'Siswa',

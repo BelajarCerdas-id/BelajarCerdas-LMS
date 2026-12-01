@@ -6,14 +6,25 @@
     const cfg = container.dataset;
     const base = `/lms/${cfg.role}/${cfg.schoolName}/${cfg.schoolId}/proctor`;
     const timer = setInterval(tick, 500);
+    // The 5 s poll must not rebuild the table (and the buttons under the cursor) when nothing changed.
+    let lastJson = null;
+    // Entry revocations still require can_approve_unlock; administrators may only approve unlocks.
+    let canDecideRevocation = false;
 
-    async function load() {
+    async function load(force = false) {
         const res = await fetch(`${base}/pic/data`, {
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content },
             credentials: 'same-origin',
         });
         if (!res.ok) return;
         const body = await res.json();
+        // apply the permission before the cache check so the very first render already has it
+        canDecideRevocation = body.can_approve_unlock === true;
+        // expires_in is a live countdown: it differs every poll, so it must not defeat the
+        // unchanged-payload check. expires_at (and every other field) still compares as-is.
+        const json = JSON.stringify(body, (key, value) => (key === 'expires_in' ? 0 : value));
+        if (!force && json === lastJson) return;
+        lastJson = json;
         renderExams(body.exams);
         renderRequests(body.requests);
     }
@@ -89,16 +100,22 @@
             count.textContent = r.type === 'unlock' ? `${r.count}/${r.limit}` : '-';
 
             const left = document.createElement('td');
-            left.className = 'px-3 py-2 text-amber-700';
+            left.className = 'px-3 py-2 text-amber-700 whitespace-nowrap tabular-nums text-right w-24';
             left.dataset.expiresAt = new Date(r.expires_at).getTime();
             left.textContent = `${Math.max(0, Math.ceil(r.expires_in))} dtk`;
 
             const actions = document.createElement('td');
-            actions.className = 'px-3 py-2';
-            actions.append(
-                button('Setujui', 'bg-green-600 hover:bg-green-700 text-white', () => decide(r, true)),
-                button('Tolak', 'bg-gray-200 hover:bg-gray-300 text-gray-800', () => decide(r, false)),
-            );
+            actions.className = 'px-3 py-2 whitespace-nowrap';
+            if (r.type === 'unlock' || canDecideRevocation) {
+                actions.append(
+                    button('Setujui', 'bg-green-600 hover:bg-green-700 text-white', () => decide(r, true)),
+                    button('Tolak', 'bg-gray-200 hover:bg-gray-300 text-gray-800', () => decide(r, false)),
+                );
+            } else {
+                // entry revocation without the flag: no decision buttons, the backend would 403
+                actions.className = 'px-3 py-2 text-gray-400';
+                actions.textContent = '—';
+            }
 
             tr.append(name, exam, cls, type, count, left, actions);
             tbody.append(tr);
@@ -108,7 +125,7 @@
     function button(label, classes, onClick) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = `px-3 py-1.5 rounded-lg text-xs font-medium mr-1 ${classes}`;
+        b.className = `px-3 py-1.5 rounded-lg text-xs font-medium mr-1 whitespace-nowrap ${classes}`;
         b.textContent = label;
         b.addEventListener('click', onClick);
         return b;
@@ -129,14 +146,14 @@
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok && body.message) alert(body.message);
-        load();
+        load(true); // an action changes the payload; bypass the unchanged-JSON cache
     }
 
     // countdown for each pending request; expired rows disappear on the next refresh
     function tick() {
         document.querySelectorAll('#tbody-pic-requests [data-expires-at]').forEach((td) => {
             const left = Math.ceil((Number(td.dataset.expiresAt) - Date.now()) / 1000);
-            if (left <= 0) return load();
+            if (left <= 0) return load(true);
             td.textContent = `${left} dtk`;
         });
     }

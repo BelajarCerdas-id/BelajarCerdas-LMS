@@ -163,7 +163,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -267,7 +267,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -684,7 +684,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-lg sm:text-[19px] font-bold text-white flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -789,7 +789,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -1119,7 +1119,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-lg sm:text-[19px] font-bold text-white flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -1224,7 +1224,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -1705,7 +1705,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -1821,7 +1821,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -2382,7 +2382,7 @@
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
             <!-- Navbar for PC -->
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -2501,7 +2501,7 @@
     </div>
 
     <!--- Sidebar Beranda for mobile ---->
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -2969,7 +2969,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -3084,7 +3084,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -3375,7 +3375,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -3491,7 +3491,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -3780,7 +3780,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -3898,7 +3898,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>
@@ -4242,7 +4242,7 @@
 
     <div class="relative left-72.5 w-[calc(100%-290px)] transition-all duration-500 ease-in-out hidden md:block">
         <div class="content">
-            <div class="w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
+            <div class="sticky top-0 z-40 w-full h-16 sm:h-18 bg-[#0071BC] shadow-sm flex items-center justify-between px-6 sm:px-8 snap-top">
                 <header class="text-[20px] font-bold flex items-center gap-3.5">
                     @if (isset($linkBackButton))
                         <a href="{{ $linkBackButton }}">
@@ -4352,7 +4352,7 @@
         </div>
     </div>
 
-    <nav class="navbar-beranda-phone w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
+    <nav class="navbar-beranda-phone sticky top-0 z-40 w-full h-20 flex justify-between items-center md:hidden bg-white shadow-lg px-6">
         <div class="flex items-center h-full">
             <label for="my-drawer-1">
                 <i class="fas fa-bars text-2xl relative top-1 cursor-pointer"></i>

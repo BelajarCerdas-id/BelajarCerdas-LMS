@@ -18,6 +18,7 @@ use App\Models\StudentAssessmentAttempt;
 use App\Models\StudentAssessmentSummary;
 use App\Models\SubBab;
 use App\Models\UserAccount;
+use App\Services\Proctor\ProctorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -406,32 +407,98 @@ class AssessmentAntiCheatTest extends TestCase
         ]);
 
         $res = $this->callHeartbeat($seed);
-        $this->assertEquals('warning', $res->getData(true)['status']);
+        $this->assertEquals('ok', $res->getData(true)['status']);
 
         $violation = \App\Models\StudentAssessmentAnticheatViolation::first();
         $this->assertNotNull($violation);
         $this->assertEquals('heartbeat_gap', $violation->reason);
+        $this->assertEquals('warning', $violation->severity);
         $this->assertEquals('203.0.113.9', $violation->ip);
         $this->assertEquals('mobile', $violation->device_type);
         $this->assertEquals('Android', $violation->platform);
     }
 
-    public function test_heartbeat_gap_counts_strike_but_normal_ping_does_not(): void
+    public function test_heartbeat_gap_logs_warning_but_normal_ping_does_not(): void
     {
         $seed = $this->seedData();
         $this->actingAs($seed['student']);
         $attempt = $this->startAttempt($seed);
 
-        // normal ping within 35s: ok
+        // normal 1s-cadence ping within 6s: ok
         $res = $this->callHeartbeat($seed);
         $this->assertEquals('ok', $res->getData(true)['status']);
         $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
 
-        // gap over 35s (phone backgrounded): server counts a strike
+        // gap over 6s (phone backgrounded): warning only, never a strike
         $attempt->update(['last_heartbeat_at' => now()->subSeconds(40)]);
         $res = $this->callHeartbeat($seed);
-        $this->assertEquals('warning', $res->getData(true)['status']);
-        $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseHas('student_assessment_anticheat_violations', [
+            'student_assessment_attempt_id' => $attempt->id,
+            'reason' => 'heartbeat_gap',
+            'severity' => 'warning',
+        ]);
+        $this->assertNotEquals('blocked', $res->getData(true)['status']);
+    }
+
+    public function test_heartbeat_gap_of_seven_seconds_logs_a_warning_without_a_strike(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(7)]);
+
+        $res = $this->callHeartbeat($seed);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseHas('student_assessment_anticheat_violations', [
+            'student_assessment_attempt_id' => $attempt->id,
+            'reason' => 'heartbeat_gap',
+            'severity' => 'warning',
+        ]);
+    }
+
+    public function test_heartbeat_gap_of_five_seconds_does_not_count_a_strike(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(5)]);
+
+        $res = $this->callHeartbeat($seed);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseCount('student_assessment_anticheat_violations', 0);
+    }
+
+    public function test_a_normal_heartbeat_records_the_timestamp_between_publishes(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed, overrides: ['last_heartbeat_at' => now()->subSeconds(2)]);
+
+        $published = [];
+        $this->mock(ProctorService::class, function ($mock) use (&$published) {
+            $mock->shouldReceive('publish')->andReturnUsing(function (array $event) use (&$published) {
+                $published[] = $event;
+            });
+        });
+
+        $res = $this->callHeartbeat($seed);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+
+        $fresh = $attempt->fresh();
+        $this->assertLessThanOrEqual(1, abs(now()->diffInSeconds($fresh->last_heartbeat_at)));
+        $this->assertTrue(
+            $fresh->last_heartbeat_at->greaterThan(now()->subSeconds(2)),
+            'every beat persists the timestamp, not only every 15s'
+        );
+
+        // second beat inside the 10s window: timestamp still moves, publish is throttled
+        $res = $this->callHeartbeat($seed);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+
+        $heartbeats = array_values(array_filter($published, fn ($e) => ($e['type'] ?? null) === 'heartbeat'));
+        $this->assertCount(1, $heartbeats, 'the dashboard heartbeat publish is throttled to once per 10s');
     }
 
     public function test_file_picker_grace_requires_server_sided_upload(): void
@@ -444,7 +511,7 @@ class AssessmentAntiCheatTest extends TestCase
         // the extended 180s window must NOT apply
         $attempt->update(['last_heartbeat_at' => now()->subSeconds(100)]);
         $res = $this->callHeartbeat($seed, isSelectingFile: true);
-        $this->assertEquals('warning', $res->getData(true)['status']);
+        $this->assertEquals('ok', $res->getData(true)['status']);
 
         // with a server-verified recent upload the extended window applies
         Cache::put(\App\Http\Controllers\AssessmentAntiCheatController::fileGraceKey(), true, 180);
@@ -458,7 +525,7 @@ class AssessmentAntiCheatTest extends TestCase
         \App\Models\StudentAssessmentAnticheatViolation::query()->update(['created_at' => now()->subMinutes(10)]);
         $attempt->update(['last_heartbeat_at' => now()->subSeconds(200)]);
         $res = $this->callHeartbeat($seed, isSelectingFile: true);
-        $this->assertEquals('warning', $res->getData(true)['status']);
+        $this->assertEquals('ok', $res->getData(true)['status']);
     }
 
     public function test_heartbeat_for_someone_elses_attempt_is_ignored(): void
@@ -683,7 +750,7 @@ class AssessmentAntiCheatTest extends TestCase
         $this->assertDatabaseCount('student_assessment_anticheat_violations', 1);
     }
 
-    public function test_gap_after_a_newer_ping_still_counts_despite_an_older_strike(): void
+    public function test_gap_after_a_newer_ping_still_logs_a_warning_despite_an_older_strike(): void
     {
         $seed = $this->seedData();
         $this->actingAs($seed['student']);
@@ -695,8 +762,13 @@ class AssessmentAntiCheatTest extends TestCase
 
         $this->travel(40)->seconds();
         $res = $this->callHeartbeat($seed);
-        $this->assertEquals('warning', $res->getData(true)['status']);
-        $this->assertEquals(2, $attempt->fresh()->tab_switch_count);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseHas('student_assessment_anticheat_violations', [
+            'student_assessment_attempt_id' => $attempt->id,
+            'reason' => 'heartbeat_gap',
+            'severity' => 'warning',
+        ]);
     }
 
     public function test_warnings_are_logged_separately_and_never_count_as_strikes(): void
@@ -719,7 +791,7 @@ class AssessmentAntiCheatTest extends TestCase
         $this->assertDatabaseHas('student_assessment_anticheat_violations', ['reason' => 'window_blur', 'severity' => 'strike']);
     }
 
-    public function test_warning_does_not_suppress_a_heartbeat_strike(): void
+    public function test_warning_does_not_suppress_a_heartbeat_warning(): void
     {
         $seed = $this->seedData();
         $this->actingAs($seed['student']);
@@ -729,8 +801,13 @@ class AssessmentAntiCheatTest extends TestCase
         $this->travel(40)->seconds();
 
         $res = $this->callHeartbeat($seed);
-        $this->assertEquals('warning', $res->getData(true)['status']);
-        $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
+        $this->assertEquals('ok', $res->getData(true)['status']);
+        $this->assertEquals(0, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseHas('student_assessment_anticheat_violations', [
+            'student_assessment_attempt_id' => $attempt->id,
+            'reason' => 'heartbeat_gap',
+            'severity' => 'warning',
+        ]);
     }
 
     public function test_attempt_deadline_is_not_shifted_for_non_jakarta_school(): void

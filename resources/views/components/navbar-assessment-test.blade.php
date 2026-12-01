@@ -98,7 +98,7 @@
 @endif
 
 
-<script src="{{ asset('assets/js/features/lms/student/assessment/anticheat/anticheat-core.js') }}?v=8"></script>
+<script src="{{ asset('assets/js/features/lms/student/assessment/anticheat/anticheat-core.js') }}?v=11"></script>
 <script src="{{ asset('assets/js/features/lms/student/assessment/anticheat/anticheat-desktop.js') }}?v=7"></script>
 <script src="{{ asset('assets/js/features/lms/student/assessment/anticheat/anticheat-mobile.js') }}?v=6"></script>
 <script src="{{ asset('assets/js/features/lms/student/assessment/anticheat/anticheat-ios.js') }}?v=6"></script>

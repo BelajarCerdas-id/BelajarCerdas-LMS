@@ -105,6 +105,35 @@ class ProctorTest extends TestCase
         $this->assertEquals('unlock_requested', $this->proctor->events[0]['type']);
     }
 
+    public function test_admin_can_request_an_unlock_without_the_approver_flag(): void
+    {
+        $seed = $this->seedScenario();
+        $this->assertFalse((bool) $seed['admin']->can_approve_unlock);
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['status' => 'cheating', 'tab_switch_count' => 5]);
+
+        $res = $this->requestUnlock($seed, $attempt, 'admin')->getData(true);
+
+        $this->assertEquals('pending', $res['status']);
+        $this->assertDatabaseHas('proctor_unlock_requests', [
+            'student_assessment_attempt_id' => $attempt->id,
+            'requested_by' => $seed['admin']->id,
+            'status' => 'pending',
+        ]);
+        $this->assertEquals('unlock_requested', $this->proctor->events[0]['type']);
+    }
+
+    public function test_non_guru_non_admin_cannot_request_an_unlock(): void
+    {
+        $seed = $this->seedScenario();
+        $kurikulum = UserAccount::create(['email' => 'kurikulum@test.id', 'password' => 'secret', 'no_hp' => '0811111106', 'role' => 'kurikulum']);
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['status' => 'cheating', 'tab_switch_count' => 5]);
+
+        $response = $this->requestUnlock($seed, $attempt, $kurikulum);
+
+        $this->assertEquals(403, $response->getStatusCode());
+        $this->assertDatabaseCount('proctor_unlock_requests', 0);
+    }
+
     public function test_request_is_refused_when_student_is_not_locked(): void
     {
         $seed = $this->seedScenario();
@@ -150,6 +179,25 @@ class ProctorTest extends TestCase
         $this->assertEquals($expire->toDateTimeString(), $attempt->expire_time->toDateTimeString());
         $this->assertEquals(5, $attempt->tab_switch_count);
         $this->assertEquals('unlock_resolved', end($this->proctor->events)['type']);
+    }
+
+    public function test_admin_can_approve_an_unlock_without_the_approver_flag(): void
+    {
+        $seed = $this->seedScenario();
+        $this->assertFalse((bool) $seed['admin']->can_approve_unlock);
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['status' => 'cheating', 'tab_switch_count' => 5]);
+        $request = $this->pendingRequest($seed, $attempt);
+        $this->actingAs($seed['admin']);
+
+        $response = $this->decide(ProctorUnlockController::class, 'approve', $seed, $request);
+
+        $this->assertEquals('approved', $response->getData(true)['status']);
+        $this->assertEquals('in_progress', $attempt->fresh()->status);
+        $this->assertEquals($seed['admin']->id, $request->fresh()->decided_by);
+        $this->assertDatabaseHas('proctor_audit_logs', [
+            'action' => 'unlock_approved',
+            'actor_id' => $seed['admin']->id,
+        ]);
     }
 
     public function test_student_is_blocked_again_only_after_a_full_new_window(): void
@@ -220,6 +268,25 @@ class ProctorTest extends TestCase
 
         $this->assertEquals(403, $response->getStatusCode());
         $this->assertEquals('cheating', $attempt->fresh()->status);
+    }
+
+    public function test_admin_cannot_approve_their_own_unlock_request(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['status' => 'cheating', 'tab_switch_count' => 5]);
+
+        $requestId = $this->requestUnlock($seed, $attempt, 'admin')->getData(true)['request_id'];
+        $this->actingAs($seed['admin']);
+
+        $response = $this->decide(ProctorUnlockController::class, 'approve', $seed, ProctorUnlockRequest::findOrFail($requestId));
+
+        $this->assertEquals(403, $response->getStatusCode());
+        $this->assertEquals('cheating', $attempt->fresh()->status);
+        $this->assertEquals('pending', ProctorUnlockRequest::findOrFail($requestId)->status);
+        $this->assertDatabaseHas('proctor_audit_logs', [
+            'action' => 'unlock_self_refused',
+            'actor_id' => $seed['admin']->id,
+        ]);
     }
 
     public function test_approval_is_refused_when_the_exam_time_has_run_out(): void
@@ -362,6 +429,38 @@ class ProctorTest extends TestCase
         $this->assertFalse($this->proctor->events[0]['started']);
     }
 
+    public function test_auto_admit_school_lets_a_new_student_start_without_teacher_approval(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_admit' => 1, 'proctor_auto_start' => 1]);
+
+        $res = $this->startExam($seed, $seed['student']);
+
+        $this->assertEquals(200, $res->getStatusCode());
+        $this->assertEquals('success', $res->getData(true)['status']);
+        $this->assertDatabaseHas('student_assessment_attempts', [
+            'student_id' => $seed['student']->id,
+            'school_assessment_id' => $seed['assessment']->id,
+            'status' => 'in_progress',
+        ]);
+        $entry = \App\Models\ProctorEntryRequest::where('school_assessment_id', $seed['assessment']->id)
+            ->where('student_id', $seed['student']->id)
+            ->firstOrFail();
+        $this->assertEquals('admitted', $entry->status);
+    }
+
+    public function test_auto_admit_disabled_keeps_the_waiting_teacher_gate(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_admit' => 0, 'proctor_auto_start' => 1]);
+
+        $res = $this->startExam($seed, $seed['student']);
+
+        $this->assertEquals(202, $res->getStatusCode());
+        $this->assertEquals('waiting_teacher', $res->getData(true)['status']);
+        $this->assertDatabaseCount('student_assessment_attempts', 0);
+    }
+
     public function test_teacher_admits_waiting_students_and_their_timer_starts(): void
     {
         $seed = $this->seedScenario();
@@ -464,6 +563,44 @@ class ProctorTest extends TestCase
         $this->assertDatabaseCount('student_assessment_attempts', 0);
     }
 
+    public function test_a_student_outside_the_exam_class_cannot_start(): void
+    {
+        $seed = $this->seedScenario();
+        // auto-admit on: the roster gate must still run before the entry logic
+        $seed['partner']->update(['proctor_auto_admit' => 1, 'proctor_auto_start' => 1]);
+
+        $outsider = UserAccount::create(['email' => 'outsider@test.id', 'password' => 'secret', 'no_hp' => '0811111106', 'role' => 'Siswa']);
+        $this->assertDatabaseMissing('student_school_classes', ['student_id' => $outsider->id]);
+
+        $res = $this->startExam($seed, $outsider);
+
+        $this->assertEquals(403, $res->getStatusCode());
+        $this->assertEquals('denied', $res->getData(true)['status']);
+        $this->assertDatabaseMissing('student_assessment_attempts', ['student_id' => $outsider->id]);
+        $this->assertDatabaseMissing('proctor_entry_requests', ['student_id' => $outsider->id]);
+    }
+
+    public function test_a_denied_entry_stays_denied_even_with_auto_admit_on(): void
+    {
+        $seed = $this->seedScenario();
+        $seed['partner']->update(['proctor_auto_admit' => 1, 'proctor_auto_start' => 1]);
+
+        \App\Models\ProctorEntryRequest::create([
+            'school_assessment_id' => $seed['assessment']->id,
+            'student_id' => $seed['student']->id,
+            'status' => 'denied',
+            'decided_by' => $seed['teacher']->id,
+            'decided_at' => now(),
+        ]);
+
+        $res = $this->startExam($seed, $seed['student']);
+
+        $this->assertEquals(403, $res->getStatusCode());
+        $this->assertEquals('denied', $res->getData(true)['status']);
+        $this->assertEquals('denied', \App\Models\ProctorEntryRequest::where('student_id', $seed['student']->id)->value('status'));
+        $this->assertDatabaseMissing('student_assessment_attempts', ['student_id' => $seed['student']->id]);
+    }
+
     public function test_admission_is_refused_before_the_teacher_starts(): void
     {
         $seed = $this->seedScenario();
@@ -500,6 +637,54 @@ class ProctorTest extends TestCase
 
         $withSchool = json_decode(base64_decode(strtr(explode('.', app(ProctorService::class)->token(7, null, [9], null, 3))[0], '-_', '+/')), true);
         $this->assertEquals(3, $withSchool['sch'], 'teacher tokens carry their school so later exams still match');
+    }
+
+    public function test_all_schools_token_covers_every_held_assessment(): void
+    {
+        $seed = $this->seedScenario();
+        $other = $this->makeAssessment($seed, 'Ujian Sekolah Lain', now()->subHour(), now()->addHour(), true);
+
+        // contract billing is unrelated to the token; no subscription fixture here
+        $this->withoutMiddleware(\App\Http\Middleware\CheckSchoolContract::class);
+        $this->actingAs($seed['admin']);
+
+        $res = $this->getJson(route('lms.proctor.token', [
+            'role' => 'administrator', 'schoolName' => self::SCHOOL, 'schoolId' => 0,
+        ]))->assertOk();
+
+        $claims = $this->tokenClaims($res);
+        $ids = array_map('intval', $claims['asm']);
+        $this->assertContains($seed['assessment']->id, $ids);
+        $this->assertContains($other->id, $ids);
+    }
+
+    public function test_school_scoped_token_stays_scoped_to_that_school(): void
+    {
+        $seed = $this->seedScenario();
+        $other = $this->makeAssessment($seed, 'Ujian Sekolah Lain', now()->subHour(), now()->addHour(), true);
+
+        $this->withoutMiddleware(\App\Http\Middleware\CheckSchoolContract::class);
+        $this->actingAs($seed['teacher']);
+
+        $res = $this->getJson(route('lms.proctor.token', [
+            'role' => self::ROLE, 'schoolName' => self::SCHOOL, 'schoolId' => $seed['partner']->id,
+        ]))->assertOk();
+
+        $ids = array_map('intval', $this->tokenClaims($res)['asm']);
+        $this->assertContains($seed['assessment']->id, $ids);
+        $this->assertNotContains($other->id, $ids);
+    }
+
+    public function test_school_teacher_cannot_request_the_all_schools_token(): void
+    {
+        $seed = $this->seedScenario();
+
+        $this->withoutMiddleware(\App\Http\Middleware\CheckSchoolContract::class);
+        $this->actingAs($seed['teacher']);
+
+        $this->getJson(route('lms.proctor.token', [
+            'role' => self::ROLE, 'schoolName' => self::SCHOOL, 'schoolId' => 0,
+        ]))->assertForbidden();
     }
 
     public function test_pause_blocks_entry_and_resume_gives_back_the_paused_time(): void
@@ -734,6 +919,129 @@ class ProctorTest extends TestCase
         $this->assertNotContains('Ujian dijeda', array_column($student, 'label'), 'session events have no student');
     }
 
+    public function test_focus_return_logs_the_away_duration(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'visibility_hidden');
+        $violation = \App\Models\StudentAssessmentAnticheatViolation::firstOrFail();
+
+        $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 42,
+            'warning' => 1,
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertSame(42, $violation->fresh()->duration_seconds);
+        $this->assertSame(1, \App\Models\StudentAssessmentAnticheatViolation::count(), 'no new violation row');
+        $this->assertSame(0, $attempt->fresh()->tab_switch_count, 'no strike on focus return');
+
+        $event = collect($this->proctor->events)->firstWhere('type', 'focus_duration');
+        $this->assertNotNull($event, 'focus_duration is published');
+        $this->assertSame(42, $event['duration_seconds']);
+        $this->assertSame($attempt->id, $event['attempt_id']);
+    }
+
+    public function test_focus_return_without_a_matching_violation_creates_no_row(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['tab_switch_count' => 3]);
+
+        $res = $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 12,
+            'warning' => 1,
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertSame('ok', $res->getData(true)['status']);
+        $this->assertSame(0, \App\Models\StudentAssessmentAnticheatViolation::count(), 'nothing to annotate, no row');
+        $this->assertSame(3, $attempt->fresh()->tab_switch_count, 'no strike on focus return');
+    }
+
+    public function test_timeline_appends_the_away_duration_to_the_violation_label(): void
+    {
+        $seed = $this->seedScenario();
+        $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'visibility_hidden');
+        \App\Models\StudentAssessmentAnticheatViolation::query()->update(['duration_seconds' => 42]);
+
+        $labels = array_column($this->timeline($seed, [])['events'], 'label');
+
+        $this->assertContains('Pelanggaran: pindah aplikasi (42 dtk)', $labels);
+    }
+
+    public function test_focus_return_falls_back_to_the_ios_page_hide_violation(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'page_hide');
+        $violation = \App\Models\StudentAssessmentAnticheatViolation::firstOrFail();
+
+        $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 12,
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertSame(12, $violation->fresh()->duration_seconds, 'the page_hide row is annotated');
+        $this->assertSame(1, \App\Models\StudentAssessmentAnticheatViolation::count(), 'no new violation row');
+    }
+
+    public function test_focus_return_does_not_annotate_an_unrelated_reason(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'clipboard_paste');
+        $violation = \App\Models\StudentAssessmentAnticheatViolation::firstOrFail();
+
+        $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 12,
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertNull($violation->fresh()->duration_seconds, 'only leave reasons get annotated');
+        $this->assertSame(1, \App\Models\StudentAssessmentAnticheatViolation::count());
+    }
+
+    public function test_focus_return_does_not_overwrite_an_annotated_violation(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'visibility_hidden');
+        $violation = \App\Models\StudentAssessmentAnticheatViolation::firstOrFail();
+        $violation->update(['duration_seconds' => 5]);
+
+        $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 12,
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertSame(5, $violation->fresh()->duration_seconds, 'first duration wins');
+        $this->assertSame(1, \App\Models\StudentAssessmentAnticheatViolation::count());
+    }
+
+    public function test_focus_return_ignores_a_non_numeric_duration(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $this->seedViolation($seed['student'], $seed['assessment'], 'visibility_hidden');
+        $violation = \App\Models\StudentAssessmentAnticheatViolation::firstOrFail();
+
+        $res = $this->callReport($seed, $attempt, [
+            'focus_return' => 1,
+            'duration_seconds' => 'abc',
+            'reason' => 'visibility_hidden',
+        ]);
+
+        $this->assertSame('ok', $res->getData(true)['status']);
+        $this->assertNull($violation->fresh()->duration_seconds, 'nothing stored');
+        $this->assertNull(collect($this->proctor->events)->firstWhere('type', 'focus_duration'), 'nothing published');
+    }
+
     public function test_timeline_refuses_exams_outside_the_school_and_students(): void
     {
         $seed = $this->seedScenario();
@@ -829,8 +1137,10 @@ class ProctorTest extends TestCase
         )->getData(true);
     }
 
-    private function requestUnlock(array $seed, StudentAssessmentAttempt $attempt)
+    private function requestUnlock(array $seed, StudentAssessmentAttempt $attempt, $as = 'teacher')
     {
+        $this->actingAs(is_string($as) ? $seed[$as] : $as);
+
         return app(ProctorUnlockController::class)->store(self::ROLE, self::SCHOOL, $seed['partner']->id, $attempt->id);
     }
 
@@ -862,10 +1172,12 @@ class ProctorTest extends TestCase
         ], $overrides));
     }
 
-    private function callReport(array $seed, StudentAssessmentAttempt $attempt): void
-    {        $this->actingAs($seed['student']);
-        app(AssessmentAntiCheatController::class)->reportTabSwitch(
-            Request::create('/report', 'POST', ['reason' => 'visibility_hidden'], [], [], [
+    private function callReport(array $seed, StudentAssessmentAttempt $attempt, array $extra = [])
+    {
+        $this->actingAs($seed['student']);
+
+        return app(AssessmentAntiCheatController::class)->reportTabSwitch(
+            Request::create('/report', 'POST', array_merge(['reason' => 'visibility_hidden'], $extra), [], [], [
                 'REMOTE_ADDR' => '203.0.113.9',
                 'HTTP_USER_AGENT' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36',
             ]),
@@ -944,6 +1256,17 @@ class ProctorTest extends TestCase
         );
     }
 
+    private function callAnswer(array $seed, array $payload)
+    {
+        $this->actingAs($seed['student']);
+
+        return app(StudentAssessmentExamController::class)->studentAssessmentExamAnswer(
+            Request::create('/answer', 'POST', $payload),
+            'Siswa', self::SCHOOL, $seed['partner']->id, $seed['kurikulum']->id,
+            $seed['mapel']->id, $seed['type']->id, 1, $seed['assessment']->id
+        );
+    }
+
     private function callAttemptControl(array $seed, StudentAssessmentAttempt $attempt, string $action, $as = 'teacher')
     {
         $this->actingAs($seed[$as]);
@@ -984,9 +1307,36 @@ class ProctorTest extends TestCase
         $body = app(ProctorController::class)->picData('guru', self::SCHOOL, $seed['partner']->id)->getData(true);
 
         $this->assertCount(1, $body['requests']);
+        $this->assertSame(true, $body['can_approve_unlock'], 'PIC with the flag can decide entry revocations');
         $this->assertEquals($requestId, $body['requests'][0]['request_id']);
         $this->assertGreaterThan(0, $body['exams'][0]['pending_unlocks']);
         $this->assertArrayHasKey('class_name', $body['exams'][0], 'PIC can see which class each exam belongs to');
+    }
+
+    public function test_admin_without_the_flag_can_open_the_pic_page_and_data(): void
+    {
+        $seed = $this->seedScenario();
+        $this->assertFalse((bool) $seed['admin']->can_approve_unlock);
+        $attempt = $this->attempt($seed['student'], $seed['assessment'], ['status' => 'cheating', 'tab_switch_count' => 5]);
+        $request = $this->pendingRequest($seed, $attempt);
+
+        // contract billing is unrelated to these endpoints; no subscription fixture here
+        $this->withoutMiddleware(\App\Http\Middleware\CheckSchoolContract::class);
+
+        $params = ['role' => 'administrator', 'schoolName' => self::SCHOOL, 'schoolId' => $seed['partner']->id];
+        $this->actingAs($seed['admin']);
+        $this->get(route('lms.proctor.pic.view', $params))->assertOk();
+        $data = $this->getJson(route('lms.proctor.pic.data', $params));
+        $data->assertOk();
+        $data->assertJsonPath('requests.0.request_id', $request->id);
+        // admins can approve unlocks but not entry revocations, so the UI must hide those actions
+        $data->assertJsonPath('can_approve_unlock', false);
+
+        // a non-approver teacher is still refused on both endpoints
+        $teacherParams = ['role' => self::ROLE] + $params;
+        $this->actingAs($seed['teacher']);
+        $this->get(route('lms.proctor.pic.view', $teacherParams))->assertForbidden();
+        $this->getJson(route('lms.proctor.pic.data', $teacherParams))->assertForbidden();
     }
 
     public function test_denied_entry_can_be_revoked_through_pic(): void
@@ -1155,6 +1505,193 @@ class ProctorTest extends TestCase
         $attempt = $this->attempt($seed['student'], $other);
 
         $this->assertEquals(404, $this->callAttemptControl($seed, $attempt, 'suspend')->getStatusCode());
+    }
+
+    public function test_saving_an_answer_publishes_a_proctor_event(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        $res = $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'status_answer' => 'submitted',
+        ]);
+
+        $this->assertEquals('success', $res->getData(true)['status']);
+
+        $events = collect($this->proctor->events)->where('type', 'answer_saved');
+        $this->assertCount(1, $events, 'one live event per answer action');
+        $event = $events->first();
+
+        $this->assertEquals($attempt->id, $event['attempt_id']);
+        $this->assertEquals($seed['assessment']->id, $event['assessment_id']);
+        $this->assertEquals($seed['student']->id, $event['user_id']);
+        $this->assertEquals($question->id, $event['question_id']);
+        $this->assertEquals('submitted', $event['status_answer']);
+        $this->assertEquals(1, $event['total'], 'total is the number of questions in the exam');
+        $this->assertGreaterThanOrEqual(1, $event['answered']);
+    }
+
+    public function test_a_paused_attempt_does_not_publish_answer_events(): void
+    {
+        $seed = $this->seedScenario();
+        $this->attempt($seed['student'], $seed['assessment'], ['proctor_paused_at' => now()]);
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        $res = $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'status_answer' => 'submitted',
+        ]);
+
+        $this->assertEquals(423, $res->getStatusCode());
+        $this->assertCount(0, collect($this->proctor->events)->where('type', 'answer_saved'));
+    }
+
+    public function test_answer_event_counts_drafts_as_progress(): void
+    {
+        $seed = $this->seedScenario();
+        $attempt = $this->attempt($seed['student'], $seed['assessment']);
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        // every selection autosaves as a draft now: it still counts as work done
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'status_answer' => 'draft',
+        ]);
+
+        $event = collect($this->proctor->events)->firstWhere('type', 'answer_saved');
+        $this->assertNotNull($event);
+        $this->assertEquals($attempt->id, $event['attempt_id']);
+        $this->assertEquals(1, $event['answered'], 'a saved draft counts as answered');
+        $this->assertEquals('draft', $event['status_answer']);
+    }
+
+    public function test_a_draft_autosave_never_downgrades_a_submitted_answer(): void
+    {
+        $seed = $this->seedScenario();
+        $this->attempt($seed['student'], $seed['assessment']);
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'status_answer' => 'submitted',
+        ]);
+
+        // a late autosave for the same question must not undo the submit
+        $res = $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'B',
+            'status_answer' => 'draft',
+        ]);
+
+        $this->assertEquals('success', $res->getData(true)['status']);
+        $this->assertDatabaseHas('student_assessment_answers', [
+            'student_id' => $seed['student']->id,
+            'school_assessment_id' => $seed['assessment']->id,
+            'school_assessment_question_id' => $question->id,
+            'status_answer' => 'submitted',
+            'answer_value' => '"A"',
+        ]);
+        $this->assertCount(1, collect($this->proctor->events)->where('type', 'answer_saved'), 'the refused draft publishes nothing');
+    }
+
+    public function test_a_draft_autosave_does_not_clear_the_stored_answer_duration(): void
+    {
+        $seed = $this->seedScenario();
+        $this->attempt($seed['student'], $seed['assessment']);
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        // a submitted answer keeps its duration when a later autosave omits it
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'answer_duration' => 42,
+            'status_answer' => 'submitted',
+        ]);
+
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'B',
+            'status_answer' => 'draft',
+        ]);
+
+        $row = StudentAssessmentAnswer::where('student_id', $seed['student']->id)
+            ->where('school_assessment_question_id', $question->id)
+            ->first();
+        $this->assertEquals(42, $row->answer_duration, 'a draft without a duration must not erase it');
+        $this->assertEquals('submitted', $row->status_answer, 'and must not downgrade the submit');
+
+        // a draft row keeps a previously stored duration too
+        StudentAssessmentAnswer::whereKey($row->id)->update(['status_answer' => 'draft', 'answer_duration' => 17]);
+
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'C',
+            'status_answer' => 'draft',
+        ]);
+
+        $this->assertEquals(17, $row->fresh()->answer_duration, 'draft autosave without duration leaves the stored value untouched');
+
+        // array answers (MCMA and friends) must still round-trip through the atomic draft write
+        \App\Models\LmsQuestionBank::whereKey($question->question_bank_id)->update(['tipe_soal' => 'MCMA']);
+
+        $this->callAnswer($seed, [
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => json_encode(['A', 'B']),
+            'status_answer' => 'draft',
+        ]);
+
+        $this->assertEquals(['A', 'B'], $row->fresh()->answer_value, 'the draft write JSON-encodes array answers');
+        $this->assertEquals(17, $row->fresh()->answer_duration);
+    }
+
+    public function test_scalar_draft_values_round_trip_through_the_json_cast(): void
+    {
+        $seed = $this->seedScenario();
+        $this->attempt($seed['student'], $seed['assessment']);
+        $mcq = SchoolAssessmentQuestion::where('school_assessment_id', $seed['assessment']->id)->first();
+
+        $essayBank = LmsQuestionBank::find($mcq->question_bank_id)->replicate();
+        $essayBank->tipe_soal = 'ESSAY';
+        $essayBank->questions = 'Jelaskan jawabanmu!';
+        $essayBank->save();
+
+        $essay = SchoolAssessmentQuestion::create([
+            'school_assessment_id' => $seed['assessment']->id,
+            'question_bank_id' => $essayBank->id,
+            'question_weight' => 100,
+        ]);
+
+        $html = '<p>Jawaban <strong>esai</strong></p>';
+
+        foreach ([[$mcq, 'A'], [$essay, $html]] as [$question, $value]) {
+            // first save creates the row (Eloquent casts it); the second goes through
+            // the atomic builder update, which must encode the scalar itself
+            $this->callAnswer($seed, [
+                'school_assessment_question_id' => $question->id,
+                'answer_value' => 'placeholder',
+                'status_answer' => 'draft',
+            ]);
+
+            $this->callAnswer($seed, [
+                'school_assessment_question_id' => $question->id,
+                'answer_value' => $value,
+                'status_answer' => 'draft',
+            ]);
+        }
+
+        $stored = fn ($questionId) => StudentAssessmentAnswer::where('student_id', $seed['student']->id)
+            ->where('school_assessment_question_id', $questionId)
+            ->first()->answer_value;
+
+        // the model cast decodes the JSON: these are null when a scalar is stored raw
+        $this->assertSame('A', $stored($mcq->id));
+        $this->assertSame($html, $stored($essay->id));
     }
 }
 
