@@ -189,7 +189,7 @@ class AssessmentRecountArrayAnswerTest extends TestCase
         ]);
     }
 
-    private function addAnswer(array $seed, SchoolAssessmentQuestion $question, $answerValue): StudentAssessmentAnswer
+    private function addAnswer(array $seed, SchoolAssessmentQuestion $question, $answerValue, string $statusAnswer = 'submitted'): StudentAssessmentAnswer
     {
         return StudentAssessmentAnswer::create([
             'student_id' => $seed['student']->id,
@@ -197,18 +197,18 @@ class AssessmentRecountArrayAnswerTest extends TestCase
             'school_assessment_question_id' => $question->id,
             'answer_value' => $answerValue,
             'question_score' => 0,
-            'status_answer' => 'submitted',
+            'status_answer' => $statusAnswer,
         ]);
     }
 
-    private function recount(SchoolAssessment $assessment, int $studentId): array
+    private function recount(SchoolAssessment $assessment, int $studentId, bool $markDraftAsSubmitted = false): array
     {
         $controller = app(AssessmentDebugController::class);
 
         $method = new ReflectionMethod($controller, 'recalculateStudentAnswers');
         $method->setAccessible(true);
 
-        return $method->invoke($controller, $assessment, $studentId);
+        return $method->invoke($controller, $assessment, $studentId, $markDraftAsSubmitted);
     }
 
     public function test_recount_scores_single_element_array_multi_select_zero_and_scalar_mcq(): void
@@ -280,5 +280,62 @@ class AssessmentRecountArrayAnswerTest extends TestCase
         $this->assertSame('"OPTION2"', DB::table('student_assessment_answers')->where('id', $answer->id)->value('answer_value'));
         $this->assertSame('OPTION2', $answer->answer_value);
         $this->assertEquals(100, $answer->question_score);
+    }
+
+    public function test_recount_with_flag_promotes_draft_answers_to_submitted(): void
+    {
+        $seed = $this->seedData();
+
+        $question = $this->addMcqQuestion($seed);
+        $draftAnswer = $this->addAnswer($seed, $question, 'OPTION2', 'draft');
+        $this->addMcqQuestion($seed);
+        $submittedAnswer = $this->addAnswer($seed, $question, 'OPTION2', 'submitted');
+
+        $result = $this->recount($seed['assessment'], $seed['student']->id, true);
+
+        $this->assertSame(1, $result['draft_promoted'], 'only drafts are promoted');
+        $this->assertSame('submitted', $draftAnswer->fresh()->status_answer, 'draft must become submitted');
+        $this->assertSame('submitted', $submittedAnswer->fresh()->status_answer, 'submitted stays submitted');
+        $this->assertEquals(100, $draftAnswer->fresh()->question_score, 'draft still gets scored');
+        $this->assertEquals(200, $result['new_total_score']);
+    }
+
+    public function test_recount_without_flag_leaves_draft_answers_draft(): void
+    {
+        $seed = $this->seedData();
+
+        $question = $this->addMcqQuestion($seed);
+        $draftAnswer = $this->addAnswer($seed, $question, 'OPTION2', 'draft');
+
+        $result = $this->recount($seed['assessment'], $seed['student']->id, false);
+
+        $this->assertSame(0, $result['draft_promoted']);
+        $this->assertSame('draft', $draftAnswer->fresh()->status_answer, 'default recount must not change status');
+        $this->assertEquals(100, $draftAnswer->fresh()->question_score, 'draft is still scored');
+    }
+
+    public function test_recount_user_endpoint_promotes_drafts_when_flagged(): void
+    {
+        $seed = $this->seedData();
+
+        $question = $this->addMcqQuestion($seed);
+        $draftAnswer = $this->addAnswer($seed, $question, 'OPTION2', 'draft');
+
+        $this->actingAs($seed['admin']);
+
+        $request = Request::create('/recount-user', 'POST', [
+            'assessment_id' => $seed['assessment']->id,
+            'student_id' => $seed['student']->id,
+            'mark_draft_as_submitted' => '1',
+        ]);
+
+        $response = app(AssessmentDebugController::class)->recountUser($request);
+        $payload = $response->getData(true);
+
+        $this->assertSame('success', $payload['status']);
+        $this->assertSame(1, $payload['data']['draft_promoted']);
+        $this->assertStringContainsString('jawaban draft diubah menjadi submitted', $payload['message']);
+        $this->assertSame('submitted', $draftAnswer->fresh()->status_answer);
+        $this->assertEquals(100, $draftAnswer->fresh()->question_score);
     }
 }

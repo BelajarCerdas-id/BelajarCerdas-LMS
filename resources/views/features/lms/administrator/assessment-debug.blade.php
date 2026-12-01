@@ -1821,6 +1821,32 @@
             `);
         }
 
+        // ==========================================
+        // RECOUNT: OPSI FINALISASI JAWABAN DRAFT
+        // ==========================================
+        function recountDraftPromotionHtml() {
+            return `
+                <div class="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-left">
+                    <label class="flex items-start gap-2 cursor-pointer">
+                        <input type="checkbox" id="opt-mark-draft-submitted" class="mt-0.5 w-4 h-4 accent-amber-500 cursor-pointer">
+                        <span class="text-xs text-slate-700">
+                            <strong class="text-slate-800">Ubah jawaban draft menjadi submitted</strong><br>
+                            <span class="text-slate-500">Jawaban yang masih berstatus draft akan difinalisasi (submitted) sebelum recount. Nilai essay tidak diubah.</span>
+                        </span>
+                    </label>
+                </div>`;
+        }
+
+        function isRecountDraftPromotionChecked() {
+            return $('#opt-mark-draft-submitted').is(':checked');
+        }
+
+        function recountDraftPromotedBadge(count) {
+            const n = parseInt(count, 10) || 0;
+            if (n <= 0) return '';
+            return `<div class="mt-2 p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>${n} jawaban draft diubah menjadi submitted.</div>`;
+        }
+
         // Recount Single Attempt Action
         function recountSingleAttempt(attemptId, studentName, assessmentTitle) {
             Swal.fire({
@@ -1830,7 +1856,7 @@
                            <div>• Siswa: <strong class="text-slate-800">${escapeHtml(studentName)}</strong></div>
                            <div>• Ujian: <strong class="text-slate-800">${escapeHtml(assessmentTitle)}</strong></div>
                            <div>• Algoritma: <strong>Kunci & Bobot Terbaru (Soal ESSAY dinilai manual guru & tidak diubah)</strong></div>
-                       </div>`,
+                       </div>` + recountDraftPromotionHtml(),
                 icon: 'question',
                 showCancelButton: true,
                 confirmButtonColor: '#0071BC',
@@ -1839,6 +1865,8 @@
                 cancelButtonText: 'Batal'
             }).then((res) => {
                 if (res.isConfirmed) {
+                    // Baca checkbox sebelum dialog loading mengganti DOM.
+                    const markDraftAsSubmitted = isRecountDraftPromotionChecked();
                     Swal.fire({
                         title: 'Menghitung Ulang...',
                         text: 'Mengevaluasi butir jawaban dan menyinkronkan rekap nilai...',
@@ -1852,7 +1880,8 @@
                         url: `/administrator/assessment-debug/${attemptId}/recount`,
                         type: 'POST',
                         data: {
-                            _token: "{{ csrf_token() }}"
+                            _token: "{{ csrf_token() }}",
+                            mark_draft_as_submitted: markDraftAsSubmitted ? 1 : 0
                         },
                         success: function (resp) {
                             Swal.fire({
@@ -1862,7 +1891,7 @@
                                        <div class="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 font-semibold">
                                            Skor Sebelum: <span class="line-through text-red-500">${resp.data.old_total_score}</span> &rarr;
                                            Skor Baru: <span class="text-emerald-600 font-extrabold text-sm">${resp.data.new_total_score}</span>
-                                       </div>`,
+                                       </div>` + recountDraftPromotedBadge(resp.data.draft_promoted),
                                 timer: 3500
                             });
                             loadAttempts(currentPage);
@@ -2183,7 +2212,7 @@
 
             Swal.fire({
                 title: `Recount ${ids.length} Sesi Terpilih?`,
-                html: `Sistem akan mengevaluasi dan menghitung ulang skor untuk <strong>${ids.length} sesi ujian</strong> yang dicentang.<br><span class="text-xs text-slate-500 mt-1 inline-block"><i class="fa-solid fa-circle-info mr-1 text-amber-600"></i>Soal tipe ESSAY tidak akan di-recount karena dinilai manual oleh guru.</span>`,
+                html: `Sistem akan mengevaluasi dan menghitung ulang skor untuk <strong>${ids.length} sesi ujian</strong> yang dicentang.<br><span class="text-xs text-slate-500 mt-1 inline-block"><i class="fa-solid fa-circle-info mr-1 text-amber-600"></i>Soal tipe ESSAY tidak akan di-recount karena dinilai manual oleh guru.</span>` + recountDraftPromotionHtml(),
                 icon: 'question',
                 showCancelButton: true,
                 confirmButtonColor: '#F59E0B',
@@ -2192,6 +2221,8 @@
                 cancelButtonText: 'Batal'
             }).then((result) => {
                 if (result.isConfirmed) {
+                    // Baca checkbox sebelum dialog loading mengganti DOM.
+                    const markDraftAsSubmitted = isRecountDraftPromotionChecked();
                     Swal.fire({
                         title: 'Menghitung Ulang Sesi Terpilih...',
                         text: 'Sedang mengevaluasi butir soal dan merekap skor ke database...',
@@ -2204,13 +2235,14 @@
                         type: 'POST',
                         data: {
                             _token: "{{ csrf_token() }}",
-                            attempt_ids: ids
+                            attempt_ids: ids,
+                            mark_draft_as_submitted: markDraftAsSubmitted ? 1 : 0
                         },
                         success: function (res) {
                             Swal.fire({
                                 icon: 'success',
                                 title: 'Recount Berhasil!',
-                                text: res.message || 'Sesi ujian berhasil dihitung ulang.',
+                                html: `<div class="text-sm text-slate-700">${escapeHtml(res.message || 'Sesi ujian berhasil dihitung ulang.')}</div>` + recountDraftPromotedBadge(res.data?.draft_promoted_total),
                                 timer: 3000,
                                 showConfirmButton: true
                             });
@@ -3399,7 +3431,7 @@
                            <div>• Cakupan: <strong>Seluruh butir jawaban objektif seluruh peserta</strong></div>
                            <div>• Penilaian Parsial: <strong>Termasuk opsi C pada soal MCMA</strong></div>
                            <div>• Soal ESSAY: <strong>Dikecualikan (dinilai manual oleh guru)</strong></div>
-                       </div>`,
+                       </div>` + recountDraftPromotionHtml(),
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonColor: '#F59E0B',
@@ -3408,6 +3440,8 @@
                 cancelButtonText: 'Batal'
             }).then((res) => {
                 if (res.isConfirmed) {
+                    // Baca checkbox sebelum dialog loading mengganti DOM.
+                    const markDraftAsSubmitted = isRecountDraftPromotionChecked();
                     swalFn({
                         title: 'Sedang Menghitung Ulang...',
                         text: 'Mengevaluasi jawaban seluruh siswa dan memperbarui rekapitulasi nilai...',
@@ -3421,13 +3455,14 @@
                         url: `/administrator/assessment-debug/assessment/${assessmentId}/recount`,
                         type: 'POST',
                         data: {
-                            _token: "{{ csrf_token() }}"
+                            _token: "{{ csrf_token() }}",
+                            mark_draft_as_submitted: markDraftAsSubmitted ? 1 : 0
                         },
                         success: function (resp) {
                             swalFn({
                                 icon: 'success',
                                 title: 'Recount Sukses!',
-                                text: resp.message,
+                                html: `<div class="text-sm text-slate-700">${escapeHtml(resp.message)}</div>` + recountDraftPromotedBadge(resp.data?.draft_promoted_total),
                                 timer: 3000
                             });
 
@@ -3457,7 +3492,7 @@
         function recountUserFromDetail(studentId, assessmentId, studentName) {
             swalInModal({
                 title: 'Recount Nilai Siswa Ini?',
-                html: `Hitung ulang butir jawaban untuk <strong>${escapeHtml(studentName)}</strong>?`,
+                html: `Hitung ulang butir jawaban untuk <strong>${escapeHtml(studentName)}</strong>?` + recountDraftPromotionHtml(),
                 icon: 'question',
                 showCancelButton: true,
                 confirmButtonColor: '#0071BC',
@@ -3466,6 +3501,8 @@
                 cancelButtonText: 'Batal'
             }, 'modal-assessment-detail').then((res) => {
                 if (res.isConfirmed) {
+                    // Baca checkbox sebelum dialog loading mengganti DOM.
+                    const markDraftAsSubmitted = isRecountDraftPromotionChecked();
                     swalInModal({
                         title: 'Menghitung Ulang...',
                         allowOutsideClick: false,
@@ -3480,14 +3517,15 @@
                         data: {
                             _token: "{{ csrf_token() }}",
                             student_id: studentId,
-                            assessment_id: assessmentId
+                            assessment_id: assessmentId,
+                            mark_draft_as_submitted: markDraftAsSubmitted ? 1 : 0
                         },
                         success: function (resp) {
                             swalInModal({
                                 icon: 'success',
                                 title: 'Berhasil!',
                                 html: `<div class="text-xs text-slate-700">${escapeHtml(resp.message)}</div>
-                                       <div class="mt-2 text-xs font-bold text-emerald-600">Skor Baru: ${resp.data.new_total_score}</div>`,
+                                       <div class="mt-2 text-xs font-bold text-emerald-600">Skor Baru: ${resp.data.new_total_score}</div>` + recountDraftPromotedBadge(resp.data?.draft_promoted),
                                 timer: 2500
                             }, 'modal-assessment-detail');
                             fetchAssessmentDetail(assessmentId);
@@ -3613,7 +3651,7 @@
             $('#btn-sed-recount').off('click').on('click', function () {
                 swalInModal({
                     title: 'Recount Lembar Ujian Ini?',
-                    html: `Hitung ulang nilai untuk <strong>${escapeHtml(stu.name)}</strong>?<br><span class="text-xs text-slate-500 mt-1 inline-block"><i class="fa-solid fa-circle-info mr-1 text-[#0071BC]"></i>Soal tipe ESSAY tidak akan diubah karena dinilai manual oleh guru.</span>`,
+                    html: `Hitung ulang nilai untuk <strong>${escapeHtml(stu.name)}</strong>?<br><span class="text-xs text-slate-500 mt-1 inline-block"><i class="fa-solid fa-circle-info mr-1 text-[#0071BC]"></i>Soal tipe ESSAY tidak akan diubah karena dinilai manual oleh guru.</span>` + recountDraftPromotionHtml(),
                     icon: 'question',
                     showCancelButton: true,
                     confirmButtonColor: '#F59E0B',
@@ -3622,6 +3660,8 @@
                     cancelButtonText: 'Batal'
                 }, 'modal-student-exam-detail').then((res) => {
                     if (res.isConfirmed) {
+                        // Baca checkbox sebelum dialog loading mengganti DOM.
+                        const markDraftAsSubmitted = isRecountDraftPromotionChecked();
                         swalInModal({
                             title: 'Menghitung Ulang...',
                             allowOutsideClick: false,
@@ -3634,14 +3674,15 @@
                             data: {
                                 _token: "{{ csrf_token() }}",
                                 student_id: stu.id,
-                                assessment_id: asm.id
+                                assessment_id: asm.id,
+                                mark_draft_as_submitted: markDraftAsSubmitted ? 1 : 0
                             },
                             success: function (resp) {
                                 swalInModal({
                                     icon: 'success',
                                     title: 'Recount Berhasil!',
                                     html: `<div class="text-xs text-slate-700">${escapeHtml(resp.message)}</div>
-                                           <div class="mt-2 text-xs font-bold text-emerald-600">Skor Baru: ${resp.data.new_total_score}</div>`,
+                                           <div class="mt-2 text-xs font-bold text-emerald-600">Skor Baru: ${resp.data.new_total_score}</div>` + recountDraftPromotedBadge(resp.data?.draft_promoted),
                                     timer: 2500
                                 }, 'modal-student-exam-detail');
 

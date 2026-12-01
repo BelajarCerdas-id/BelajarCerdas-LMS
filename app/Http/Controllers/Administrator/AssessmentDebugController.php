@@ -1287,8 +1287,18 @@ class AssessmentDebugController extends Controller
     /**
      * Helper Hitung Ulang Seluruh Jawaban Siswa pada Suatu Assessment
      */
-    protected function recalculateStudentAnswers(SchoolAssessment $assessment, int $studentId): array
+    protected function recalculateStudentAnswers(SchoolAssessment $assessment, int $studentId, bool $markDraftAsSubmitted = false): array
     {
+        $draftPromoted = 0;
+        if ($markDraftAsSubmitted) {
+            // Hanya jawaban draft milik siswa ini pada assessment ini yang difinalisasi.
+            // Skor essay tidak disentuh dan question_score tidak diubah di sini.
+            $draftPromoted = StudentAssessmentAnswer::where('student_id', $studentId)
+                ->where('school_assessment_id', $assessment->id)
+                ->where('status_answer', 'draft')
+                ->update(['status_answer' => 'submitted']);
+        }
+
         $sourceAssessmentId = $this->getQuestionSourceAssessmentId($assessment);
 
         $schoolQuestions = SchoolAssessmentQuestion::with([
@@ -1476,8 +1486,17 @@ class AssessmentDebugController extends Controller
             'updated_count' => $updatedCount,
             'old_total_score' => round($oldTotalScore, 2),
             'new_total_score' => round($newTotalScore, 2),
+            'draft_promoted' => $draftPromoted,
             'summary' => $summary,
         ];
+    }
+
+    /**
+     * Kalimat tambahan pada pesan recount saat ada jawaban draft yang difinalisasi.
+     */
+    protected function draftPromotionMessageSuffix(int $count): string
+    {
+        return $count > 0 ? " {$count} jawaban draft diubah menjadi submitted." : '';
     }
 
     /**
@@ -1498,11 +1517,15 @@ class AssessmentDebugController extends Controller
         }
 
         $studentName = $attempt->UserAccount?->studentProfile?->nama_lengkap ?? 'Siswa';
-        $result = $this->recalculateStudentAnswers($assessment, $attempt->student_id);
+        $result = $this->recalculateStudentAnswers(
+            $assessment,
+            $attempt->student_id,
+            $request->boolean('mark_draft_as_submitted')
+        );
 
         return response()->json([
             'status' => 'success',
-            'message' => "Nilai untuk {$studentName} berhasil dihitung ulang. Skor sebelumnya: {$result['old_total_score']} -> Skor baru: {$result['new_total_score']}.",
+            'message' => "Nilai untuk {$studentName} berhasil dihitung ulang. Skor sebelumnya: {$result['old_total_score']} -> Skor baru: {$result['new_total_score']}." . $this->draftPromotionMessageSuffix($result['draft_promoted']),
             'data' => [
                 'attempt_id' => $attempt->id,
                 'student_id' => $attempt->student_id,
@@ -1511,6 +1534,7 @@ class AssessmentDebugController extends Controller
                 'old_total_score' => $result['old_total_score'],
                 'new_total_score' => $result['new_total_score'],
                 'answers_count' => $result['answers_count'],
+                'draft_promoted' => $result['draft_promoted'],
                 'summary' => $result['summary'],
             ]
         ]);
@@ -1526,8 +1550,10 @@ class AssessmentDebugController extends Controller
         $request->validate([
             'attempt_ids' => 'required|array|min:1',
             'attempt_ids.*' => 'integer|exists:student_assessment_attempts,id',
+            'mark_draft_as_submitted' => 'sometimes|boolean',
         ]);
 
+        $markDraftAsSubmitted = $request->boolean('mark_draft_as_submitted');
         $attemptIds = $request->input('attempt_ids', []);
         $attempts = StudentAssessmentAttempt::with('SchoolAssessment', 'UserAccount.studentProfile')
             ->whereIn('id', $attemptIds)
@@ -1543,6 +1569,7 @@ class AssessmentDebugController extends Controller
         $results = [];
         $successCount = 0;
         $failedCount = 0;
+        $draftPromotedTotal = 0;
 
         foreach ($attempts as $attempt) {
             $assessment = $attempt->SchoolAssessment;
@@ -1560,8 +1587,9 @@ class AssessmentDebugController extends Controller
             }
 
             try {
-                $res = $this->recalculateStudentAnswers($assessment, $attempt->student_id);
+                $res = $this->recalculateStudentAnswers($assessment, $attempt->student_id, $markDraftAsSubmitted);
                 $successCount++;
+                $draftPromotedTotal += $res['draft_promoted'];
                 $results[] = [
                     'attempt_id' => $attempt->id,
                     'student_name' => $studentName,
@@ -1569,6 +1597,7 @@ class AssessmentDebugController extends Controller
                     'status' => 'success',
                     'old_total_score' => $res['old_total_score'],
                     'new_total_score' => $res['new_total_score'],
+                    'draft_promoted' => $res['draft_promoted'],
                 ];
             } catch (\Throwable $e) {
                 $failedCount++;
@@ -1583,11 +1612,12 @@ class AssessmentDebugController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'message' => "Selesai memproses recount untuk {$successCount} sesi ujian" . ($failedCount > 0 ? " ({$failedCount} gagal)." : "."),
+            'message' => "Selesai memproses recount untuk {$successCount} sesi ujian" . ($failedCount > 0 ? " ({$failedCount} gagal)." : ".") . $this->draftPromotionMessageSuffix($draftPromotedTotal),
             'data' => [
                 'total_selected' => count($attemptIds),
                 'success_count' => $successCount,
                 'failed_count' => $failedCount,
+                'draft_promoted_total' => $draftPromotedTotal,
                 'items' => $results,
             ]
         ]);
@@ -1603,17 +1633,22 @@ class AssessmentDebugController extends Controller
         $request->validate([
             'assessment_id' => 'required|integer|exists:school_assessments,id',
             'student_id' => 'required|integer|exists:user_accounts,id',
+            'mark_draft_as_submitted' => 'sometimes|boolean',
         ]);
 
         $assessment = SchoolAssessment::findOrFail($request->assessment_id);
         $student = UserAccount::with('studentProfile')->findOrFail($request->student_id);
         $studentName = $student->studentProfile?->nama_lengkap ?? 'Siswa';
 
-        $result = $this->recalculateStudentAnswers($assessment, $request->student_id);
+        $result = $this->recalculateStudentAnswers(
+            $assessment,
+            $request->student_id,
+            $request->boolean('mark_draft_as_submitted')
+        );
 
         return response()->json([
             'status' => 'success',
-            'message' => "Nilai untuk {$studentName} berhasil dihitung ulang. Skor sebelumnya: {$result['old_total_score']} -> Skor baru: {$result['new_total_score']}.",
+            'message' => "Nilai untuk {$studentName} berhasil dihitung ulang. Skor sebelumnya: {$result['old_total_score']} -> Skor baru: {$result['new_total_score']}." . $this->draftPromotionMessageSuffix($result['draft_promoted']),
             'data' => [
                 'student_id' => $request->student_id,
                 'student_name' => $studentName,
@@ -1621,6 +1656,7 @@ class AssessmentDebugController extends Controller
                 'old_total_score' => $result['old_total_score'],
                 'new_total_score' => $result['new_total_score'],
                 'answers_count' => $result['answers_count'],
+                'draft_promoted' => $result['draft_promoted'],
                 'summary' => $result['summary'],
             ]
         ]);
@@ -1650,21 +1686,25 @@ class AssessmentDebugController extends Controller
 
         $recountedStudents = 0;
         $totalAnswersCount = 0;
+        $draftPromotedTotal = 0;
+        $markDraftAsSubmitted = $request->boolean('mark_draft_as_submitted');
 
         foreach ($studentIds as $studentId) {
-            $res = $this->recalculateStudentAnswers($assessment, $studentId);
+            $res = $this->recalculateStudentAnswers($assessment, $studentId, $markDraftAsSubmitted);
             $totalAnswersCount += $res['answers_count'];
+            $draftPromotedTotal += $res['draft_promoted'];
             $recountedStudents++;
         }
 
         return response()->json([
             'status' => 'success',
-            'message' => "Berhasil menghitung ulang nilai untuk seluruh peserta ({$recountedStudents} siswa, {$totalAnswersCount} butir jawaban) pada assessment '{$assessment->title}'.",
+            'message' => "Berhasil menghitung ulang nilai untuk seluruh peserta ({$recountedStudents} siswa, {$totalAnswersCount} butir jawaban) pada assessment '{$assessment->title}'." . $this->draftPromotionMessageSuffix($draftPromotedTotal),
             'data' => [
                 'assessment_id' => $id,
                 'assessment_title' => $assessment->title,
                 'recounted_students' => $recountedStudents,
                 'total_answers' => $totalAnswersCount,
+                'draft_promoted_total' => $draftPromotedTotal,
             ]
         ]);
     }
