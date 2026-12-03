@@ -119,7 +119,11 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
 
     const question = questions[selectedIndex];
     const key = `${assessment.id}_${question.id}`;
-    const answerData = questionsAnswer[key] ?? {};
+    const inlineAnswer = question?.school_assessment_question?.student_assessment_answer?.[0] ?? null;
+    const answerData = questionsAnswer[key]
+        ?? Object.values(questionsAnswer).find(a => String(a?.school_assessment_question_id) === String(question.id))
+        ?? inlineAnswer
+        ?? {};
 
     const scoreUser = answerData?.question_score ?? 0;
     const teacherFeedback = answerData?.teacher_feedback ?? '';
@@ -532,12 +536,12 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
     let displayScore = 0;
     let maxScore = 0;
 
-    if (isRemedial) {
+    if (isRemedial && questionType !== 'essay') {
         displayScore = isCorrect ? scorePerQuestion : 0;
         maxScore = scorePerQuestion;
     } else {
         displayScore = answerData?.question_score ?? 0;
-        maxScore = question.question_weight ?? 100;
+        maxScore = question.school_assessment_question?.question_weight ?? 100;
     }
 
     // RENDER ESSAY
@@ -620,9 +624,9 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
 
                     <div class="text-sm text-gray-500 flex flex-col gap-4">
                         <span class="flex items-center gap-2">
-                            <input type="number" min="0" max="${question.question_weight}" id="question_score" name="question_score" value="${scoreUser ?? ''}"
+                            <input type="number" min="0" max="${question.school_assessment_question?.question_weight ?? 100}" id="question_score" name="question_score" value="${scoreUser ?? ''}"
                                 class="w-24 border border-gray-300 rounded-lg p-2 text-sm outline-none" placeholder="0">
-                            / ${question.question_weight}
+                            / ${question.school_assessment_question?.question_weight ?? 100}
                         </span>
 
                         <span id="error-question_score" class="text-xs text-red-500 hidden"></span>
