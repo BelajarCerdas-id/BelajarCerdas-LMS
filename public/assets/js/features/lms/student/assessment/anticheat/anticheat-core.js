@@ -430,14 +430,15 @@ function startHeartbeat() {
 
         // Reconcile focus state on every tick: some detectors (e.g. Google Lens)
         // take focus or hide the page without our listeners firing, or suspend JS
-        // entirely. reportCheating is debounced, so a hidden tab reports at most
-        // once per debounce window instead of once per tick.
+        // entirely. The tick only measures the absence (away time) so the return
+        // report still has a duration; it never reports here. A strike per leave
+        // comes from the event path alone (visibilitychange hidden, the blur
+        // grace, pagehide/freeze) - reporting from the tick stacked a strike
+        // every debounce window for one continuous absence.
         if (document.hidden) {
             noteFocusLost('visibility_hidden');
-            reportCheating('visibility_hidden');
         } else if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
             noteFocusLost('window_blur');
-            reportCheating('window_blur');
         } else {
             noteFocusReturn();
         }
@@ -500,7 +501,7 @@ function mergeReportData(reason, force, warningOnly, extra) {
     return data;
 }
 
-// force=true bypasses the skip-flags and the 4000ms debounce — used for
+// force=true bypasses the skip-flags and the strike debounce — used for
 // fullscreen violations where every exit must count.
 // warningOnly=true logs the event without a strike (server stores severity=warning).
 // extra (optional object) is merged into the AJAX body for extra context
@@ -514,13 +515,14 @@ function reportCheating(reason, force, warningOnly, extra) {
 
     const now = Date.now();
 
-    // 4000ms cooldown to avoid cascading/duplicate triggers from related events
-    // (e.g. visibilitychange + blur + pagehide can all fire within milliseconds)
+    // 2000ms strike cooldown avoids cascading/duplicate triggers from related
+    // events (visibilitychange + blur + pagehide all fire within milliseconds)
+    // while distinct peeks >= 2s apart still count. Warnings keep 4000ms.
     if (warningOnly) {
         if (!force && now - lastWarningReport < 4000) return false;
         lastWarningReport = now;
     } else {
-        if (!force && now - lastCheatReport < 4000) return false;
+        if (!force && now - lastCheatReport < 2000) return false;
         lastCheatReport = now;
         antiCheatCooldown = true;
     }
@@ -633,6 +635,10 @@ var clipboardReverting = false;  // set while our own revert `input` is dispatch
 var clipboardSnapshot = null;    // composition snapshot (see takeAnswerSnapshot)
 var clipboardPendingRevert = null; // deferred revert for a non-cancelable insertText
 var clipboardFieldTexts = [];    // last known text per field (input fallback)
+// Last moment the student produced input in a text answer field. The mobile
+// viewport rule uses it to tell a legitimate keyboard close (student was
+// typing an essay) from a recents/app preview that only dismisses the keyboard.
+var lastAnswerTypingAt = 0;
 
 // ---- focus tracking: measure how long the student was away ----
 // The platform layers still report the leave strike at leave time; these
@@ -641,6 +647,8 @@ var clipboardFieldTexts = [];    // last known text per field (input fallback)
 var focusLostAt = 0;
 var focusLostReason = null;
 var focusReturnTimer = null;
+var blurReportTimer = null;
+var blurReportSeq = 0;              // invalidates a grace timer a host still runs after clearTimeout
 var focusTrackingReady = false;
 
 function noteFocusLost(reason) {
@@ -665,6 +673,58 @@ function noteFocusReturn() {
     }, 300);
 }
 
+// A modal/dialog that legitimately takes focus is not a leave; the platform
+// blur path applies the same filter, so the grace report must not undo it.
+function focusTookModal() {
+    var el = document.activeElement;
+    if (!el || !el.closest) return false;
+    try {
+        return !!(
+            el.closest('.swal2-container') ||
+            el.closest('dialog') ||
+            el.closest('.modal') ||
+            el.closest('[role="dialog"]')
+        );
+    } catch (e) {
+        return false;
+    }
+}
+
+function cancelBlurReport() {
+    if (blurReportTimer !== null) {
+        clearTimeout(blurReportTimer);
+        blurReportTimer = null;
+    }
+    blurReportSeq++;
+}
+
+// A quick recents-switcher peek leaves the page VISIBLE (no visibilitychange)
+// and can restore focus before the next 1 s heartbeat tick reconciles focus.
+// This short grace report closes that gap: it fires while the window is still
+// unfocused, so a peek that never reaches a tick still counts. The 500 ms delay
+// matches the platform blur buffer, so one peek cannot count twice. The strike
+// debounce absorbs a platform report for the same leave.
+function scheduleBlurReport() {
+    // Desktop already has its own blur path in anticheat-desktop.js. Scheduling this
+    // grace there too logs the same leave twice (a warning plus a strike).
+    if (typeof antiCheatIsDesktop === 'function' && antiCheatIsDesktop()) return;
+    // iOS Safari blurs the window around the soft keyboard; visibilitychange/pagehide
+    // and the heartbeat gap cover real leaves, so the grace adds only noise there.
+    if (typeof antiCheatIsIOS === 'function' && antiCheatIsIOS()) return;
+    cancelBlurReport();
+    var seq = blurReportSeq;
+    blurReportTimer = setTimeout(function () {
+        if (seq !== blurReportSeq) return;      // cleared by focus/visible or superseded
+        blurReportTimer = null;
+        if (examFinished || examPaused || isPageReloading) return;
+        if (document.hidden) return;
+        if (typeof document.hasFocus === 'function' && document.hasFocus()) return;
+        if (focusTookModal()) return;
+        // same typing rule as the platform blur path: warning, never a strike
+        reportCheating('window_blur', false, isInteractingWithInput());
+    }, 500);
+}
+
 function initFocusTracking() {
     if (focusTrackingReady) return;
     focusTrackingReady = true;
@@ -673,6 +733,7 @@ function initFocusTracking() {
         if (document.hidden) {
             noteFocusLost('visibility_hidden');
         } else {
+            cancelBlurReport();
             noteFocusReturn();
             // browsers drop the screen wake lock when the page is hidden
             if (heartbeatInterval) requestWakeLock();
@@ -680,7 +741,16 @@ function initFocusTracking() {
     });
 
     window.addEventListener('blur', function () {
+        // Remember the blur before any platform filter: a visible-page iOS blur is a
+        // keyboard artifact for focus tracking, but a real peek still blurred the window.
+        lastWindowBlurAt = Date.now();
+        // iOS Safari blurs/focuses the window around the soft keyboard while the page
+        // stays visible and the editor stays focused. Real iOS leaves also fire
+        // visibilitychange/pagehide (and the heartbeat gap), so a visible-page blur on
+        // iOS is a keyboard artifact, not a leave.
+        if (typeof antiCheatIsIOS === 'function' && antiCheatIsIOS() && !document.hidden) return;
         noteFocusLost('window_blur');
+        scheduleBlurReport();
     });
 
     // iOS fires pagehide before visibilitychange; keep the platform's reason
@@ -689,6 +759,7 @@ function initFocusTracking() {
     });
 
     window.addEventListener('focus', function () {
+        cancelBlurReport();
         noteFocusReturn();
     });
 }
@@ -709,6 +780,52 @@ function isTextAnswerField(el) {
         return false;
     }
 }
+
+// Records real input activity in an answer field. Keyboard opening (focusin)
+// counts too, so a legitimate keyboard close shortly after is not mistaken for
+// an app-switch preview. Never reports anything on its own.
+function noteAnswerTyping(e) {
+    var el = (e && e.target) || document.activeElement;
+    if (!isTextAnswerField(el)) return;
+    lastAnswerTypingAt = Date.now();
+}
+
+function recentlyTypingInAnswer(ms) {
+    return Date.now() - lastAnswerTypingAt < ms;
+}
+
+// Last in-page pointer press. Tapping a next/back/option control dismisses the
+// soft keyboard, which grows the viewport exactly like a recents preview does.
+// The recents/app-switch gesture is an OS gesture and produces no in-page
+// pointer event, so a short gate separates the two.
+var lastPagePointerAt = 0;
+
+// Last time the window itself lost focus. A recents/Lens peek fires this even
+// when the page stays visible; hiding the soft keyboard with the system back
+// button/gesture does not. The mobile viewport rule uses it as corroboration.
+var lastWindowBlurAt = 0;
+
+// inclusive: the viewport rule runs ~400 ms after the resize that follows the
+// tap, so a tap 300 ms before the growth is right at the 700 ms edge.
+function recentPagePointer(ms) {
+    return Date.now() - lastPagePointerAt <= ms;
+}
+
+function recentWindowBlur(ms) {
+    return Date.now() - lastWindowBlurAt <= ms;
+}
+
+function notePagePointer() {
+    lastPagePointerAt = Date.now();
+}
+
+function initPagePointerGate() {
+    document.addEventListener('pointerdown', notePagePointer, true);
+    document.addEventListener('mousedown', notePagePointer, true);
+}
+// registered at script load: platform-only test sandboxes and the mobile
+// viewport rule must see pointer presses even before initAntiCheatSystem()
+initPagePointerGate();
 
 function answerFieldFromEvent(e) {
     var el = (e && e.target) || document.activeElement;
@@ -852,8 +969,8 @@ function scheduleRevertVerification(snapshot) {
 }
 
 function handleClipboardPaste(e) {
-    // block independently of the report state: a paste during the 4s report
-    // cooldown or with a warning modal open must still not land in the answer
+    // block independently of the report state: a paste during the report
+    // debounce or with a warning modal open must still not land in the answer
     // (reportCheating applies its own debounce and may skip the strike)
     if (!clipboardGuardActive()) return;
     if (!answerFieldFromEvent(e)) return;
@@ -1034,6 +1151,11 @@ function initClipboardGuard() {
     document.addEventListener('paste', handleClipboardPaste, true);
     document.addEventListener('beforeinput', handleClipboardBeforeInput, true);
     document.addEventListener('input', handleClipboardInput, true);
+
+    // Answer-field typing activity (keyboard open counts) for the viewport rule
+    ['keydown', 'beforeinput', 'input', 'compositionupdate', 'focusin'].forEach(function (type) {
+        document.addEventListener(type, noteAnswerTyping, true);
+    });
 }
 
 function disableRightClick() {

@@ -318,18 +318,60 @@ class AssessmentAntiCheatTest extends TestCase
         $this->assertEquals('warning', $res1->getData(true)['status']);
         $this->assertEquals(1, $res1->getData(true)['count']);
 
-        // duplicate within the 10s cooldown must not increment (and must not re-show a warning)
+        // duplicate within the 2s cascade cooldown must not increment (and must not re-show a warning)
         $res2 = $this->callReport($seed);
         $this->assertEquals('ok', $res2->getData(true)['status']);
         $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
 
-        // after the cooldown window a new strike counts
-        $this->travel(11)->seconds();
+        // after the cooldown window a new strike counts (2.5s > 2s, well under the 5s fullscreen window)
+        $this->travel(2500)->milliseconds();
         $res3 = $this->callReport($seed);
         $this->assertEquals(2, $res3->getData(true)['count']);
 
         $this->assertEquals(2, $attempt->fresh()->tab_switch_count);
         $this->assertEquals('in_progress', $attempt->fresh()->status);
+    }
+
+    public function test_two_distinct_peeks_three_seconds_apart_are_both_counted(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed);
+
+        $res1 = $this->callReport($seed, 'visibility_hidden');
+        $this->assertEquals(1, $res1->getData(true)['count']);
+
+        // the client debounces strikes at 2s, so peeks 2.5s apart are actually
+        // sent; the server window must not be any wider or they are dropped silently
+        $this->travel(2500)->milliseconds();
+        $res2 = $this->callReport($seed, 'visibility_hidden');
+        $this->assertEquals(2, $res2->getData(true)['count']);
+
+        // and a third peek at the same spacing still counts
+        $this->travel(2500)->milliseconds();
+        $res3 = $this->callReport($seed, 'visibility_hidden');
+        $this->assertEquals(3, $res3->getData(true)['count']);
+
+        $this->assertEquals(3, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseCount('student_assessment_anticheat_violations', 3);
+    }
+
+    public function test_a_cascade_within_one_second_still_counts_once(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['student']);
+        $attempt = $this->startAttempt($seed);
+
+        // visibilitychange + blur + pagehide land within ~1s of each other
+        $res1 = $this->callReport($seed, 'visibility_hidden');
+        $this->assertEquals(1, $res1->getData(true)['count']);
+
+        $this->travel(900)->milliseconds();
+        $res2 = $this->callReport($seed, 'window_blur');
+        $this->assertEquals('ok', $res2->getData(true)['status']);
+
+        $this->assertEquals(1, $attempt->fresh()->tab_switch_count);
+        $this->assertDatabaseCount('student_assessment_anticheat_violations', 1);
     }
 
     public function test_fifth_strike_blocks_attempt_and_flags_cheating(): void
@@ -361,7 +403,7 @@ class AssessmentAntiCheatTest extends TestCase
         $this->actingAs($seed['student']);
         $attempt = $this->startAttempt($seed);
 
-        // rapid fullscreen exits (well within the 10s cooldown) each count
+        // rapid fullscreen exits (well within the 2s cooldown) each count
         $res1 = $this->callReport($seed, 'fullscreen_exit', true);
         $this->assertEquals(1, $res1->getData(true)['count']);
 

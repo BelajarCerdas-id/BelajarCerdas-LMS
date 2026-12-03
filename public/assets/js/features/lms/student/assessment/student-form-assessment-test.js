@@ -2798,7 +2798,6 @@ $(document).on('click', '.btn-preview-image', function (e) {
     if (!src) return;
 
     $('#modal-preview-img').attr('src', src);
-    $('#modal-preview-open-tab').attr('href', src);
     const modal = document.getElementById('modal-image-preview');
     if (modal && typeof modal.showModal === 'function') {
         modal.showModal();
@@ -2810,7 +2809,6 @@ $(document).on('click', '.submit-answer-type img, .question-content img, .ck-con
     const src = $(this).attr('src');
     if (!src) return;
     $('#modal-preview-img').attr('src', src);
-    $('#modal-preview-open-tab').attr('href', src);
     const modal = document.getElementById('modal-image-preview');
     if (modal && typeof modal.showModal === 'function') {
         modal.showModal();

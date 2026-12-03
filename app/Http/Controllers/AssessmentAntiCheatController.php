@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\Cache;
 class AssessmentAntiCheatController extends Controller
 {
     public const MAX_STRIKES = 5;
-    public const COOLDOWN_SECONDS = 10;
+    public const COOLDOWN_SECONDS = 2;
     // Fallback only: the client POSTs every 30s (its 1s tick stays local and
     // never hits the network). 45s leaves room for one missed beat plus
     // latency before the proctor sees a heartbeat gap warning.
@@ -84,9 +84,11 @@ class AssessmentAntiCheatController extends Controller
             return response()->json(['status' => 'ok']);
         }
 
-        // Server-side cooldown dedupes cascading duplicate triggers within 10s
-        // (visibilitychange + blur + pagehide firing together). Forced reports
-        // (fullscreen exits) bypass it so every exit counts.
+        // Server-side cooldown dedupes the cascade of one leave (visibilitychange
+        // + blur + pagehide fire within ~1s). Kept at 2s: matches the client's 2s
+        // debounce so a peek it actually sends is never silently dropped, while
+        // still absorbing the cascade. Forced reports (fullscreen exits) bypass
+        // it so every exit counts.
         $cooldownKey = $this->cooldownKey($attempt->id);
         $isForced = $request->boolean('force');
         if (!$isForced && !Cache::add($cooldownKey, true, self::COOLDOWN_SECONDS)) {

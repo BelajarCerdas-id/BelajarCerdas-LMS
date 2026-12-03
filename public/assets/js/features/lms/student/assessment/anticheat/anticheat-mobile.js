@@ -10,6 +10,8 @@
 //   Return events (pageshow / resume) never strike: they close an absence
 //   that the leave event already counted.
 //   - viewport width-ratio heuristic (split-screen detection)
+//   - viewport height-growth rule (recents/overlay preview that dismisses
+//     the keyboard while the page stays visible and focused)
 //  Note: iOS uses anticheat-ios.js instead — Safari's Page
 //  Lifecycle events don't fire reliably there, so iOS relies on
 //  the server heartbeat gap plus the timer freeze detection.
@@ -52,18 +54,118 @@ window.AntiCheatPlatforms.push({
             reportCheating('page_freeze');
         });
 
-        // ---- Viewport ratio heuristic: split-screen detection ----
+        // ---- Viewport heuristics: app-overlay preview + split-screen ----
         const vv = window.visualViewport;
         if (!vv) return; // Not supported in very old browsers
 
         let lastReportedRatio = 1;
         // Capture initial viewport dimensions to distinguish keyboard from split-screen
         const initialWidth = vv.width;
+        let lastViewportHeight = vv.height;
+        let lastOverlayReportAt = 0;
+        // The height with no soft keyboard: the tallest height seen so far. The
+        // overlay rule needs a real keyboard-close -> full-restoration pair;
+        // an IME toolbar/candidate bar that grows the viewport while the
+        // keyboard stays open must not look like a dismissal.
+        let fullViewportHeight = vv.height;
+        let keyboardOpenedAt = 0; // last time the viewport was >=80 px below full
+        // Rotation, pinch-zoom and fullscreen each resize the visual viewport for a
+        // legitimate reason. Each one re-baselines the height rule instead of feeding
+        // it a growth, so track the PREVIOUS state (not the state at page load).
+        let lastOrientation = currentOrientation();
+        let lastScale = vv.scale;
+        let lastFullscreenAt = 0;
+
+        function currentOrientation() {
+            return screen.orientation?.type || window.orientation;
+        }
+
+        function resetViewportBaseline(orientation) {
+            lastViewportHeight = vv.height;
+            lastScale = vv.scale;
+            lastOrientation = orientation;
+        }
+
+        // Entering fullscreen hides the browser chrome, which grows the viewport.
+        function onFullscreenChange() {
+            lastFullscreenAt = Date.now();
+            lastViewportHeight = vv.height;
+            // new geometry: forget any keyboard state measured before the change
+            fullViewportHeight = vv.height;
+            keyboardOpenedAt = 0;
+        }
+        document.addEventListener('fullscreenchange', onFullscreenChange);
+        document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
         function checkViewportRatio() {
-            if (shouldSkipAntiCheat()) return;
+            // paused/finished/modal/file-picker: keep the baseline fresh, never report
+            if (shouldSkipAntiCheat()) {
+                fullViewportHeight = vv.height;
+                keyboardOpenedAt = 0;
+                resetViewportBaseline(currentOrientation());
+                return;
+            }
 
-            // Skip if user is actively typing — virtual keyboard resizes the viewport
+            const orientation = currentOrientation();
+            const orientationChanged = orientation !== lastOrientation;
+            const scaleChanged = Math.abs(vv.scale - lastScale) > 0.01;
+            const fullscreenRecent = Date.now() - lastFullscreenAt < 2000;
+
+            // Rotate / pinch-zoom / fullscreen: the viewport legitimately changes size
+            // and will settle at a new height. Re-baseline and return — measuring
+            // across the transition would read the restored height as a growth.
+            if (orientationChanged || scaleChanged || fullscreenRecent || Math.abs(vv.scale - 1) > 0.01) {
+                fullViewportHeight = vv.height;
+                keyboardOpenedAt = 0;
+                resetViewportBaseline(orientation);
+                return;
+            }
+
+            // A recents/overlay preview can dismiss the keyboard while the page stays
+            // visible and focused: the viewport grows. Ignore when the student is typing
+            // an answer (keyboard open/close is legitimate then).
+            //
+            // Only a real keyboard close counts as an overlay peek: the keyboard must
+            // first have shrunk the viewport, and the growth must restore it near the
+            // full height. Otherwise the IME toolbar/candidate bar resizing while the
+            // keyboard is still open (Android, IME-heavy essays) reads as a dismissal.
+            const heightDelta = vv.height - lastViewportHeight;
+            const shrunkFromFull = fullViewportHeight - vv.height;
+            const keyboardWasOpen = keyboardOpenedAt > 0;
+
+            // Keyboard open: remember it. The IME toolbar/candidate bar can grow the
+            // viewport while the keyboard is still open; that is not a dismissal.
+            if (shrunkFromFull >= 80) {
+                keyboardOpenedAt = Date.now();
+            } else if (shrunkFromFull <= 0) {
+                // Chrome/URL bar collapsed: this is the new no-keyboard reference.
+                fullViewportHeight = vv.height;
+            }
+
+            const restoredToFull = vv.height >= fullViewportHeight - 60;
+            if (keyboardWasOpen
+                && restoredToFull
+                && heightDelta >= 80
+                && !document.hidden
+                && document.hasFocus()
+                && !recentlyTypingInAnswer(1500)
+                && !recentPagePointer(700)
+                // the keyboard close alone is ambiguous (back button vs. peek);
+                // a recents/Lens peek also blurs the window
+                && recentWindowBlur(3000)) {
+                // one strike per animation: the height can grow across several ticks
+                const now = Date.now();
+                if (now - lastOverlayReportAt >= 2000) {
+                    lastOverlayReportAt = now;
+                    reportCheating('viewport_overlay');
+                }
+            }
+            // The keyboard is gone (or the gesture was compensated): consume the flag so a
+            // later URL-bar/toolbar growth cannot reuse the same keyboard-open event.
+            if (restoredToFull) keyboardOpenedAt = 0;
+            resetViewportBaseline(orientation);
+
+            // Skip the width heuristic if user is actively typing — virtual keyboard resizes the viewport
             if (isInteractingWithInput()) return;
 
             // Use screen.availWidth for more accurate comparison (excludes system UI)

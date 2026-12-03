@@ -57,6 +57,7 @@
         f11_shortcut: 'shortcut F11',
         windows_key: 'tombol Windows',
         viewport_split_screen: 'split-screen terdeteksi',
+        viewport_overlay: 'perubahan tampilan (kemungkinan aplikasi lain)',
         grammarly_extension: 'ekstensi Grammarly',
         js_freeze_detected: 'halaman macet (JS freeze)',
     };

@@ -68,6 +68,16 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
         body: { appendChild: (el) => bodyChildren.push(el), style: {} },
     };
 
+    // Android viewport stub: 961 px tall matches a keyboard-open viewport; the
+    // recents/overlay preview grows it past 1041 and must be struck.
+    const visualViewport = {
+        width: 400,
+        height: 961,
+        scale: 1,
+        addEventListener: addListener('visualViewport'),
+        removeEventListener: removeListener('visualViewport'),
+    };
+
     const sandbox = {
         console,
         document,
@@ -80,7 +90,7 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
             constructor() { this.fields = {}; }
             append(k, v) { this.fields[k] = v; }
         },
-        screen: {},
+        screen: { availWidth: 400, width: 400, orientation: { type: 'portrait-primary' } },
         localStorage: { getItem: () => (started ? 'started' : null), setItem() {}, removeItem() {} },
         Date: { now: () => clock },
         setTimeout: (fn, ms) => { timers.push({ fn, at: clock + (ms || 0) }); return timers.length; },
@@ -106,6 +116,7 @@ function createSandbox({ ua = UA.windows, touch = 0, started = false } = {}) {
         ajaxCalls.push(opts);
     };
     sandbox.window = sandbox;
+    sandbox.visualViewport = visualViewport;
     sandbox.addEventListener = addListener('window');
     sandbox.removeEventListener = removeListener('window');
     vm.createContext(sandbox);
@@ -903,7 +914,123 @@ test('leaving and returning after the exam finished reports nothing', () => {
     assert.equal(focusReturnCalls(s).length, 0);
 });
 
-// ---- heartbeat cadence, tick safety net and screen wake lock --------------
+// ---- blur grace report: visible peeks under one heartbeat tick -------------
+// Focus tracking alone (no platform layer, no 1 s tick), so only the grace
+// report can produce a window_blur call. The grace is mobile/non-desktop only
+// (desktop has its own blur path), so use a mobile UA.
+const focusOnly = () => {
+    const s = createSandbox({ ua: UA.android, touch: 5 });
+    s.run('antiCheatCooldown = false; initFocusTracking()');
+    return s;
+};
+
+test('a blur that regains focus before the grace window is not reported', () => {
+    const s = focusOnly();
+    s.document.hasFocus = () => true;
+
+    s.fire('window', 'blur');
+    s.advance(300);
+    s.fire('window', 'focus');
+    s.advance(500);
+    s.runTimers();
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a visible blur still unfocused past the grace window reports window_blur once', () => {
+    const s = focusOnly();
+    s.document.hasFocus = () => false;
+
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'window_blur');
+    assert.equal(s.ajaxCalls[0].data.force, false);
+});
+
+test('a blur on an already hidden page does not report through the grace timer', () => {
+    const s = focusOnly();
+    s.document.hasFocus = () => false;
+    s.document.hidden = true;
+
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a grace report never fires after the exam finished or was paused', () => {
+    for (const flag of ['examFinished', 'examPaused']) {
+        const s = focusOnly();
+        s.run(flag + ' = true');
+        s.document.hasFocus = () => false;
+
+        s.fire('window', 'blur');
+        s.advance(500);
+        s.runTimers();
+
+        assert.equal(s.ajaxCalls.length, 0, flag);
+    }
+});
+
+test('two distinct blur peeks 2.5 s apart are both reported', () => {
+    const s = focusOnly();
+    s.document.hasFocus = () => false;
+
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
+    assert.equal(s.ajaxCalls.length, 1);
+    s.ajaxCalls[0].success({ status: 'ok' });
+
+    s.advance(2500);
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
+
+    assert.equal(s.ajaxCalls.length, 2, 'the 2 s strike debounce no longer drops it');
+    assert.equal(s.lastReason(), 'window_blur');
+});
+
+test('a blur cascade inside the strike debounce still counts one report', () => {
+    const s = createSandbox();
+    s.init();
+    s.run('antiCheatCooldown = false');
+    s.document.hasFocus = () => false;
+
+    s.fire('window', 'blur');                      // grace (500 ms) + platform buffer (500 ms)
+    s.advance(100);
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');        // platform reports visibility_hidden now
+    s.advance(400);
+    s.runTimers();                                 // grace and buffer must not add a second
+
+    assert.equal(s.ajaxCalls.length, 1);
+});
+
+test('an iOS visible-page blur is a keyboard artifact; a real hide still strikes once', () => {
+    const s = createSandbox({ ua: UA.iphone });
+    s.init();
+    s.run('antiCheatCooldown = false');
+    s.document.hasFocus = () => false;
+
+    // Safari blurs the window around the soft keyboard while the page stays visible
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
+    assert.equal(s.ajaxCalls.length, 0, 'no grace report and no leave strike for the blur');
+
+    // a real leave still fires visibilitychange and counts exactly once
+    s.document.hidden = true;
+    s.fire('document', 'visibilitychange');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'visibility_hidden');
+});
+
+// ---- heartbeat cadence, tick focus bookkeeping and screen wake lock --------
 const heartbeatTick = (s) => s.intervals.find((fn) => fn.delay === 1000);
 
 test('the heartbeat tick runs every 1000 ms', () => {
@@ -937,7 +1064,7 @@ test('the heartbeat posts once at start and then only on every 30th tick', () =>
     assert.equal(s.heartbeats.length, 3, 'the cycle repeats');
 });
 
-test('a hidden window detected only on a heartbeat tick reports visibility_hidden once', () => {
+test('a hidden page sampled by the heartbeat tick adds no strike of its own', () => {
     const s = createSandbox();
     s.init();
     s.run('antiCheatCooldown = false');
@@ -945,35 +1072,51 @@ test('a hidden window detected only on a heartbeat tick reports visibility_hidde
     s.document.hidden = true;
     s.document.hasFocus = () => false;
     const tick = heartbeatTick(s);
-    tick();
-    tick();
 
-    const reports = s.ajaxCalls.filter((c) => c.data && c.data.reason === 'visibility_hidden');
-    assert.equal(reports.length, 1, 'the 4s debounce prevents one report per tick');
+    // no visibilitychange fired: the tick only measures the absence
+    for (let i = 0; i < 5; i++) {
+        s.advance(1000);
+        tick();
+    }
+    assert.equal(s.ajaxCalls.length, 0, 'the tick never reports a strike');
+
+    // the event path accounts for the excursion exactly once
+    s.fire('document', 'visibilitychange');
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'visibility_hidden');
+    s.ajaxCalls[0].success({ status: 'ok' });
+
+    // ticks during the same continuous absence stack nothing
+    for (let i = 0; i < 5; i++) {
+        s.advance(1000);
+        tick();
+    }
+    assert.equal(s.ajaxCalls.length, 1, 'one strike per focus excursion, not one per tick');
 });
 
-test('a page without focus found on a heartbeat tick reports window_blur once per debounce', () => {
+test('a blurred page reports window_blur once through the grace path and never through the tick', () => {
     const s = createSandbox();
     s.init();
     s.run('antiCheatCooldown = false');
 
-    s.document.hidden = false;
     s.document.hasFocus = () => false;
     const tick = heartbeatTick(s);
 
-    tick();
-    const reports = () => s.ajaxCalls.filter((c) => c.data && c.data.reason === 'window_blur');
-    assert.equal(reports().length, 1);
+    s.fire('window', 'blur');
+    s.advance(500);
+    s.runTimers();
 
-    // same tick again inside the debounce window: nothing new
-    tick();
-    assert.equal(reports().length, 1);
-
-    // detection is re-armed once the report settles and 4s pass
+    const blurReports = () => s.ajaxCalls.filter((c) => c.data && c.data.reason === 'window_blur');
+    assert.equal(blurReports().length, 1, 'the 500 ms grace reports once (platform buffer is absorbed by the debounce)');
     s.ajaxCalls[0].success({ status: 'ok' });
-    s.advance(4001);
-    tick();
-    assert.equal(reports().length, 2);
+
+    // several ticks while still unfocused add nothing
+    for (let i = 0; i < 5; i++) {
+        s.advance(1000);
+        tick();
+    }
+    assert.equal(blurReports().length, 1, 'the tick adds no strike for the same absence');
+    assert.equal(s.ajaxCalls.length, 1, 'no away-duration report while the page is still unfocused');
 });
 
 test('screen wake lock is requested at start, re-acquired after a hide and released on stop', async () => {
@@ -1089,4 +1232,379 @@ test('a leave while the file picker is open is not tracked', () => {
     s.runTimers();
 
     assert.equal(focusReturnCalls(s).length, 0);
+});
+
+// ---- mobile viewport overlay: recents preview dismisses the keyboard ------
+// The page stays visible and focused; only visualViewport.height grows
+// (keyboard close). Android sandbox; the platform layer alone is enough, plus
+// core focus tracking so a fired window blur records lastWindowBlurAt.
+function viewportSandbox() {
+    const s = createSandbox({ ua: UA.android, touch: 5 });
+    s.init({ full: false });
+    s.run('antiCheatCooldown = false; initFocusTracking()');
+    return s;
+}
+
+const growViewport = (s, height) => {
+    s.sandbox.visualViewport.height = height;
+    s.fire('visualViewport', 'resize');
+    s.advance(400);
+    s.runTimers();
+};
+
+// Soft keyboard opens: the viewport shrinks below the full height. The overlay
+// rule now needs this shrink before a later growth can be a dismissal.
+const openKeyboard = (s, height = 700) => growViewport(s, height);
+
+// A real recents/Lens peek blurs the window shortly before the keyboard closes.
+// The grace report stays silent: document.hasFocus() is still true in these tests.
+const blurWindow = (s) => {
+    s.fire('window', 'blur');
+    s.advance(100);
+};
+
+test('a visible, focused viewport growth with no typing is one viewport_overlay strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+    assert.equal(s.ajaxCalls[0].data.warning, false);
+});
+
+test('a peek that closes the keyboard shortly after a blur still strikes', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('hiding the keyboard without a window blur is not a viewport_overlay strike', () => {
+    const s = viewportSandbox();
+
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a keyboard close more than 3 s after the last blur is not a strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    s.advance(4000);
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('viewport growth shortly after answer typing is not a strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.run('lastAnswerTypingAt = Date.now()');
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a viewport height decrease (keyboard opening) is not a strike', () => {
+    const s = viewportSandbox();
+
+    growViewport(s, 700);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('viewport growth after an orientation change is not a strike', () => {
+    const s = viewportSandbox();
+    blurWindow(s);
+    openKeyboard(s);
+    s.sandbox.screen.orientation.type = 'landscape-primary';
+
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('viewport growth while hidden or unfocused is not a strike', () => {
+    const hidden = viewportSandbox();
+    openKeyboard(hidden);
+    hidden.document.hidden = true;
+    growViewport(hidden, 1091);
+    assert.equal(hidden.ajaxCalls.length, 0, 'hidden');
+
+    const unfocused = viewportSandbox();
+    openKeyboard(unfocused);
+    unfocused.document.hasFocus = () => false;
+    growViewport(unfocused, 1091);
+    assert.equal(unfocused.ajaxCalls.length, 0, 'unfocused');
+});
+
+test('two viewport growth callbacks in one animation yield one strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 1);
+
+    // detection re-armed by the 'ok' response, but the 2 s overlay guard holds
+    s.run('antiCheatCooldown = false');
+    s.advance(500);
+    growViewport(s, 1200);
+
+    assert.equal(s.ajaxCalls.length, 1);
+});
+
+test('rotating away and back with a growth on the way back is not a strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.sandbox.screen.orientation.type = 'landscape-primary';
+    growViewport(s, 1200);            // rotated: re-baselined, not a growth
+    assert.equal(s.ajaxCalls.length, 0);
+
+    s.sandbox.screen.orientation.type = 'portrait-primary';
+    growViewport(s, 1091);            // restored portrait height must not look like growth
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('pinch-zoom and zooming back out are not viewport_overlay strikes', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.sandbox.visualViewport.scale = 2;
+    growViewport(s, 1200);            // zoomed: vv.height changes with scale
+    assert.equal(s.ajaxCalls.length, 0);
+
+    s.sandbox.visualViewport.scale = 1;
+    growViewport(s, 961);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a viewport growth within 2 s of entering fullscreen is not a strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.fire('document', 'fullscreenchange');
+    growViewport(s, 1091);            // browser chrome hidden: viewport grew
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a keyboard-close growth more than 2 s after fullscreen is still a strike', () => {
+    const s = viewportSandbox();
+
+    s.fire('document', 'fullscreenchange');
+    s.advance(2100);
+    // entering/leaving fullscreen forgets the keyboard state, so the student
+    // has to reopen the keyboard for the next growth to count as a dismissal
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('an 80 px growth reports, a 56 px URL-bar growth does not', () => {
+    const striking = viewportSandbox();
+    blurWindow(striking);
+    openKeyboard(striking);
+    growViewport(striking, 1041);     // keyboard open at 700 -> full 961 + 80
+    assert.equal(striking.ajaxCalls.length, 1);
+
+    const urlBar = viewportSandbox();
+    growViewport(urlBar, 1017);       // 961 + 56 with no keyboard open: browser chrome
+    assert.equal(urlBar.ajaxCalls.length, 0);
+});
+
+test('IME growth while the keyboard stays open is not a strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s, 700);
+    growViewport(s, 790);             // still >60 px below the full height of 961
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('growth with no prior keyboard open is not a strike', () => {
+    const s = viewportSandbox();
+
+    growViewport(s, 1091);            // URL bar / address bar growth, no keyboard close
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a viewport growth while the file picker is open is not a strike', () => {
+    const s = viewportSandbox();
+    s.run('window.isSelectingFile = true');
+
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a second growth 3 s after the keyboard close is not a strike (the flag is consumed)', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 1);
+
+    // the keyboard stayed closed: a later URL-bar/toolbar growth must not reuse
+    // the same keyboard-open event
+    s.run('antiCheatCooldown = false');
+    s.advance(3000);
+    growViewport(s, 1041);
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('reopening the keyboard re-arms the viewport_overlay rule', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 1);
+
+    // a genuine second dismissal: a fresh blur and a keyboard shrink again
+    s.run('antiCheatCooldown = false');
+    s.advance(3000);
+    blurWindow(s);
+    openKeyboard(s);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 2);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('a URL-bar collapse 5 s after a keyboard close does not strike twice', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s, 700);             // keyboard opens
+    growViewport(s, 961);             // keyboard closes: one real strike
+    assert.equal(s.ajaxCalls.length, 1);
+
+    s.run('antiCheatCooldown = false');
+    s.advance(5000);
+    growViewport(s, 1041);            // URL bar collapses, no keyboard reopened
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('a page tap that dismisses the keyboard is not a viewport_overlay strike', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    // student taps "next": the keyboard closes, the viewport grows ~300 ms later
+    s.fire('document', 'pointerdown', { target: { tagName: 'BUTTON' } });
+    s.advance(300);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 0);
+    assert.equal(s.run('recentPagePointer(700)'), true);
+});
+
+test('the same growth 1.5 s after the tap is a viewport_overlay strike again', () => {
+    const s = viewportSandbox();
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.fire('document', 'pointerdown', { target: { tagName: 'BUTTON' } });
+    s.advance(1500);
+    growViewport(s, 1091);
+
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('a keydown in a contenteditable answer field suppresses the viewport growth', () => {
+    const s = viewportSandbox();
+    s.run('initClipboardGuard()');
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.fire('document', 'keydown', { target: richField('jawaban') });
+    assert.equal(s.get('lastAnswerTypingAt'), s.sandbox.Date.now());
+    assert.equal(s.run('recentlyTypingInAnswer(1500)'), true);
+
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a keydown inside a CKEditor field suppresses the viewport growth', () => {
+    const s = viewportSandbox();
+    s.run('initClipboardGuard()');
+    const ckField = {
+        tagName: 'DIV',
+        isContentEditable: false,
+        closest: (sel) => (String(sel).includes('ck-editor') ? {} : null),
+    };
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.fire('document', 'keydown', { target: ckField });
+    assert.equal(s.get('lastAnswerTypingAt'), s.sandbox.Date.now());
+
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 0);
+});
+
+test('a keydown on a button does not suppress the viewport growth', () => {
+    const s = viewportSandbox();
+    s.run('initClipboardGuard()');
+
+    blurWindow(s);
+    openKeyboard(s);
+    s.fire('document', 'keydown', { target: answerField('BUTTON'), key: 'Enter' });
+    assert.equal(s.get('lastAnswerTypingAt'), 0, 'a BUTTON is not an answer field');
+
+    growViewport(s, 1091);
+    assert.equal(s.ajaxCalls.length, 1);
+    assert.equal(s.lastReason(), 'viewport_overlay');
+});
+
+test('answer typing events update the typing baseline, a button keydown does not', () => {
+    // Wiring check: the listeners registered by initClipboardGuard() must record
+    // real answer-field activity, not a timestamp injected by the test.
+    for (const type of ['keydown', 'focusin', 'input']) {
+        const s = createSandbox();
+        s.run('initClipboardGuard()');
+        const field = textField();
+        s.advance(1000);
+
+        s.fire('document', type, { target: field });
+
+        assert.equal(s.get('lastAnswerTypingAt'), s.sandbox.Date.now(), type);
+        assert.equal(s.run('recentlyTypingInAnswer(1500)'), true, type);
+    }
+
+    const s = createSandbox();
+    s.run('initClipboardGuard()');
+    s.fire('document', 'keydown', { target: answerField('BUTTON'), key: 'a' });
+
+    assert.equal(s.get('lastAnswerTypingAt'), 0, 'a BUTTON is not an answer field');
 });

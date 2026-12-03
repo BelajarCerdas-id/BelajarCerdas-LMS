@@ -896,6 +896,7 @@ class ProctorTest extends TestCase
         $this->decideEntries($seed, [['request_id' => $started['pending'][0]['request_id'], 'approve' => true]]);
         $this->actingAs($seed['teacher']);
         $this->seedViolation($seed['student'], $seed['assessment'], 'window_blur');
+        $this->seedViolation($seed['student'], $seed['assessment'], 'viewport_overlay');
         $this->seedViolation($seed['otherStudent'], $other, 'visibility_hidden');
         // unmapped reason keeps rendering raw so future reason codes still work
         $this->seedViolation($seed['otherStudent'], $other, 'future_unmapped_reason');
@@ -904,6 +905,7 @@ class ProctorTest extends TestCase
         $labels = array_column($all, 'label');
         $this->assertContains('Ujian dijeda', $labels);
         $this->assertContains('Pelanggaran: keluar dari jendela ujian', $labels);
+        $this->assertContains('Pelanggaran: perubahan tampilan (kemungkinan aplikasi lain)', $labels);
         $this->assertContains('Pelanggaran: pindah aplikasi', $labels);
         $this->assertContains('Pelanggaran: future_unmapped_reason', $labels);
 

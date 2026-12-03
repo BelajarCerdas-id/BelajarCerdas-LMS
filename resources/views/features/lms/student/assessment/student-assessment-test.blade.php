@@ -120,10 +120,7 @@
                 <div class="p-4 bg-gray-900/5 flex items-center justify-center min-h-[300px] max-h-[75vh] overflow-auto">
                     <img id="modal-preview-img" src="" alt="Pratinjau Gambar" class="max-w-full max-h-[70vh] object-contain rounded-lg shadow-sm border border-gray-200">
                 </div>
-                <div class="px-6 py-3 border-t border-gray-100 bg-gray-50 flex items-center justify-between">
-                    <a id="modal-preview-open-tab" href="" target="_blank" rel="noopener noreferrer" class="text-xs text-[#0071BC] hover:underline flex items-center gap-1.5 font-medium">
-                        <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i> Buka di Tab Baru
-                    </a>
+                <div class="px-6 py-3 border-t border-gray-100 bg-gray-50 flex items-center justify-end">
                     <form method="dialog">
                         <button class="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-xs font-semibold transition cursor-pointer">
                             Tutup
@@ -266,6 +263,9 @@
     </div>
 @endif
 
-<script src="{{ asset('assets/js/features/lms/student/assessment/student-form-assessment-test.js') }}?v=10"></script> <!--- student form assessment test ---->
+<script src="{{ asset('assets/js/features/lms/student/assessment/student-form-assessment-test.js') }}?v=11"></script> <!--- student form assessment test ---->
 <script src="{{ asset('assets/js/features/lms/student/assessment/start-timer-assessment-test-by-question.js') }}?v=2"></script> <!--- start timer assessment test by question ---->
 <script src="{{ asset('assets/js/features/lms/student/components/question-types/matching-question-renderer.js') }}"></script> <!--- matching question renderer ---->
+@if (request()->boolean('probe') && app()->environment(['local', 'testing']))
+<script src="{{ asset('assets/js/features/lms/student/assessment/focus-probe.js') }}?v=1"></script>
+@endif

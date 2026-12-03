@@ -144,6 +144,11 @@ Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class])->group(funct
 
     Route::get('/service/{service}/rules', [ServiceRuleController::class, 'index']);
 
+    // demo-only focus probe sink (authenticated, no school/contract params)
+    if (app()->environment(['local', 'testing'])) {
+        Route::post('/focus-probe', [\App\Http\Controllers\FocusProbeController::class, 'store'])->name('focus.probe');
+    }
+
     Route::middleware([CheckSchoolContract::class, 'school.member'])->group(function () {
 
         // DASHBOARD

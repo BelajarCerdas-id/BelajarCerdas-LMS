@@ -57,6 +57,7 @@ class ProctorTimelineController extends Controller
         'f11_shortcut' => 'shortcut F11',
         'windows_key' => 'tombol Windows',
         'viewport_split_screen' => 'split-screen terdeteksi',
+        'viewport_overlay' => 'perubahan tampilan (kemungkinan aplikasi lain)',
         'grammarly_extension' => 'ekstensi Grammarly',
         'clipboard_paste' => 'menempel teks dari clipboard',
         'clipboard_bulk_insert' => 'teks ditempel sekaligus (clipboard keyboard)',
