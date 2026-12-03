@@ -657,14 +657,21 @@ class TeacherAssessmentGradingController extends Controller
             }
         }
 
-        $studentAssessmentAnswer = StudentAssessmentAnswer::where('school_assessment_question_id', $finalQuestionId)->where('school_assessment_id', $assessmentId)
-        ->where('student_id', $studentId)->first();
+        $studentAssessmentAnswer = StudentAssessmentAnswer::firstOrNew([
+            'school_assessment_question_id' => $finalQuestionId,
+            'school_assessment_id' => $assessmentId,
+            'student_id' => $studentId,
+        ]);
 
-        if (!$studentAssessmentAnswer) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Jawaban siswa tidak ditemukan.'
-            ], 404);
+        if (!$studentAssessmentAnswer->exists) {
+            // Preserve the student's real submission state: only mark the new row
+            // 'submitted' if the student already has a submitted answer for this assessment.
+            $hasSubmittedAnswer = StudentAssessmentAnswer::where('school_assessment_id', $assessmentId)
+                ->where('student_id', $studentId)
+                ->where('status_answer', 'submitted')
+                ->exists();
+
+            $studentAssessmentAnswer->status_answer = $hasSubmittedAnswer ? 'submitted' : 'draft';
         }
 
         $studentAssessmentAnswer->update([

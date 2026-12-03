@@ -621,7 +621,7 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
                     <div class="text-sm text-gray-500 flex flex-col gap-4">
                         <span class="flex items-center gap-2">
                             <input type="number" min="0" max="${question.question_weight}" id="question_score" name="question_score" value="${scoreUser ?? ''}"
-                                class="w-24 border border-gray-300 rounded-lg p-2 text-sm outline-none" placeholder="0" ${!isAnswered ? 'disabled' : ''}>
+                                class="w-24 border border-gray-300 rounded-lg p-2 text-sm outline-none" placeholder="0">
                             / ${question.question_weight}
                         </span>
 
@@ -635,7 +635,7 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
                     </label>
 
                     <textarea rows="3" id="teacher_feedback" name="teacher_feedback" class="w-full border border-gray-300 resize-none rounded-lg p-3 text-sm outline-none"
-                        placeholder="Tambahkan komentar..." ${!isAnswered ? 'disabled' : ''}>${teacherFeedback ?? ''}</textarea>
+                        placeholder="Tambahkan komentar...">${teacherFeedback ?? ''}</textarea>
                 </div>
 
                 <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
@@ -656,8 +656,7 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
                     </div>
 
                     <button type="button" id="submit-button-assessment-grading-student-answer" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm
-                        ${!isAnswered ? 'opacity-50 cursor-default' : 'cursor-pointer'}"
-                        ${!isAnswered ? 'disabled' : ''}>
+                        cursor-pointer">
                         Simpan Nilai
                     </button>
                 </div>
