@@ -77,4 +77,4 @@
     </div>
 @endif
 
-<script src="{{ asset('assets/js/features/lms/teacher/assessment-grading/paginate-teacher-assessment-grading-student-answer-detail.js') }}"></script> <!--- paginate teacher assessment grading student answer ---->
+<script src="{{ asset('assets/js/features/lms/teacher/assessment-grading/paginate-teacher-assessment-grading-student-answer-detail.js') }}?v={{ file_exists(public_path('assets/js/features/lms/teacher/assessment-grading/paginate-teacher-assessment-grading-student-answer-detail.js')) ? filemtime(public_path('assets/js/features/lms/teacher/assessment-grading/paginate-teacher-assessment-grading-student-answer-detail.js')) : time() }}"></script> <!--- paginate teacher assessment grading student answer ---->
