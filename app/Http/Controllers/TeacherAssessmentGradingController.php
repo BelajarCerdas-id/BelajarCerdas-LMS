@@ -674,11 +674,12 @@ class TeacherAssessmentGradingController extends Controller
             $studentAssessmentAnswer->status_answer = $hasSubmittedAnswer ? 'submitted' : 'draft';
         }
 
-        $studentAssessmentAnswer->update([
+        $studentAssessmentAnswer->fill([
             'question_score' => $request->question_score,
             'grading_status' => 'graded',
             'teacher_feedback' => $request->teacher_feedback,
         ]);
+        $studentAssessmentAnswer->save();
 
         $this->summaryService->updateStudentAssessmentSummary($studentId, $assessment);
 
