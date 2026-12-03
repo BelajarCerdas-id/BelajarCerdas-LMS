@@ -1,3 +1,9 @@
+@php($brand = \App\Support\Branding::current())
+@php($brandBackgroundImage = implode(', ', array_filter([
+    $brand['background_image'] ? "url('" . asset($brand['background_image']) . "')" : null,
+    $brand['background_gradient'] ?: null,
+])))
+
 <x-script></x-script>
 
 @if(session('failed'))
@@ -10,22 +16,44 @@
 </script>
 @endif
 
-<div class="w-full min-h-screen bg-cover bg-[#0071BC] flex items-center justify-center p-4 sm:p-6" style="background-image: url('{{ asset('assets/images/components/background-bc.svg') }}')">
+<style>
+    .brand-login {
+        --brand-primary: {{ $brand['primary_color'] }};
+        --brand-primary-hover: {{ $brand['primary_color_hover'] }};
+        --brand-ring: {{ $brand['focus_ring_color'] }};
+    }
+    .brand-login input:focus {
+        border-color: var(--brand-primary) !important;
+        box-shadow: 0 0 0 2px var(--brand-ring) !important;
+    }
+    .brand-login .brand-button {
+        background-color: var(--brand-primary);
+    }
+    .brand-login .brand-button:hover {
+        background-color: var(--brand-primary-hover);
+    }
+    .brand-login .brand-button:focus-visible {
+        outline: 2px solid var(--brand-primary);
+        outline-offset: 2px;
+    }
+</style>
+
+<div class="brand-login w-full min-h-screen bg-cover flex items-center justify-center p-4 sm:p-6" style="background-color: {{ $brand['background_color'] }}; background-image: {{ $brandBackgroundImage }};">
     <div class="w-full max-w-[420px] flex flex-col items-center justify-center my-auto py-2 sm:py-4 mx-auto" style="max-width: 420px;">
         <!-- Logo -->
         <div class="flex justify-center">
-            <img src="{{ asset('assets/images/logo-bc/white-logo-bc.svg') }}" alt="Belajar Cerdas" 
+            <img src="{{ asset($brand['logo']) }}" alt="{{ $brand['logo_alt'] }}" 
                 class="login-logo h-12 sm:h-14 md:h-16 max-h-[64px] mb-3 sm:mb-4 lg:mb-5 object-contain">
         </div>
 
-        <div class="login-box w-full max-w-[420px] bg-white rounded-2xl shadow-xl p-5 sm:p-6 md:p-7.5" style="max-width: 420px; width: 100%;">
+        <div class="login-box w-full max-w-[420px] bg-white rounded-2xl shadow-xl p-5 sm:p-6 md:p-7.5" style="max-width: 420px; width: 100%;{{ $brand['login_card_accent'] ? ' border-top: 4px solid ' . $brand['login_card_accent'] . ';' : '' }}">
             <!-- Header -->
             <div class="flex flex-col items-center mb-4 sm:mb-5">
                 <h1 class="text-base sm:text-lg font-bold opacity-70 text-gray-800 text-center">
-                    Selamat Datang di LMS Belajar Cerdas!
+                    {{ $brand['login_heading'] }}
                 </h1>
                 <p class="text-xs sm:text-sm text-gray-500 text-center mt-0.5 sm:mt-1">
-                    Silahkan masuk menggunakan akun Anda
+                    {{ $brand['login_subheading'] }}
                 </p>
             </div>
 
@@ -46,7 +74,7 @@
                         Email
                         <sup class="text-red-500 pl-0.5">&#42;</sup>
                     </label>
-                    <input type="email" name="email" placeholder="nama@email.com" class="w-full h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl border border-gray-300 focus:border-[#0071BC] focus:ring-2 focus:ring-[#0071BC]/20 outline-none text-xs sm:text-sm transition-all duration-200"
+                    <input type="email" name="email" placeholder="nama@email.com" class="w-full h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl border border-gray-300 outline-none text-xs sm:text-sm transition-all duration-200"
                     autocomplete="OFF">
                     <span id="error-email" class="error-text text-red-500 text-xs mt-1 font-bold block"></span>
                 </div>
@@ -57,7 +85,7 @@
                         <sup class="text-red-500 pl-0.5">&#42;</sup>
                     </label>
                     <div class="relative w-full flex items-center" style="position: relative; width: 100%;">
-                        <input id="passwordInput" type="password" name="password" placeholder="Masukkan password" class="w-full h-10 sm:h-11 px-3.5 sm:px-4 pr-11 rounded-xl border border-gray-300 focus:border-[#0071BC] focus:ring-2 focus:ring-[#0071BC]/20 outline-none text-xs sm:text-sm transition-all duration-200" 
+                        <input id="passwordInput" type="password" name="password" placeholder="Masukkan password" class="w-full h-10 sm:h-11 px-3.5 sm:px-4 pr-11 rounded-xl border border-gray-300 outline-none text-xs sm:text-sm transition-all duration-200" 
                             style="padding-right: 2.75rem;"
                             autocomplete="OFF">
                         <button type="button" onclick="togglePassword('passwordInput', this)"
@@ -70,7 +98,7 @@
                 </div>
 
                 <!-- Button -->
-                <button id="submit-button" type="submit" class="w-full mt-3 sm:mt-4 h-10 sm:h-11 rounded-xl bg-[#0071BC] hover:bg-blue-600 text-white font-semibold shadow-sm hover:shadow transition-all text-xs sm:text-sm flex items-center justify-center cursor-pointer disabled:cursor-default">
+                <button id="submit-button" type="submit" class="brand-button w-full mt-3 sm:mt-4 h-10 sm:h-11 rounded-xl text-white font-semibold shadow-sm hover:shadow transition-all text-xs sm:text-sm flex items-center justify-center cursor-pointer disabled:cursor-default">
                     Masuk
                 </button>
             </form>

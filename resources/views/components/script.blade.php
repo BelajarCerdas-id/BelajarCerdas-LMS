@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+@php($brand = \App\Support\Branding::current())
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" translate="no" class="notranslate light" data-theme="light">
 <head>
     <meta charset="UTF-8">
@@ -73,8 +74,8 @@
     </script>
 
     <title id="title-icon-web" data-school-name="{{ Auth::check() ? (Auth::user()->StudentProfile?->SchoolPartner?->nama_sekolah ?? Auth::user()->SchoolStaffProfile?->SchoolPartner?->nama_sekolah) 
-        : null }}"></title>
-    <link rel="shortcut icon" type="image/svg" href="{{ asset('assets/images/favicon/favicon.svg') }}">
+        : null }}" data-brand-title="{{ $brand['page_title'] }}"></title>
+    <link rel="shortcut icon" type="{{ $brand['favicon_type'] }}" href="{{ asset($brand['favicon']) }}">
 
     <!-- Your compiled app.css (includes Tailwind, DaisyUI if configured) -->
     @vite(['resources/css/app.css', 'resources/js/app.js'])
@@ -258,10 +259,11 @@
 <script>
     const titleIconWeb = document.getElementById('title-icon-web');
     const schoolPartnerName = titleIconWeb.getAttribute('data-school-name');
+    const brandTitle = titleIconWeb.getAttribute('data-brand-title');
 
     if (schoolPartnerName) {
         document.title = `LMS - ${schoolPartnerName}`
     } else {
-        document.title = 'LMS - BelajarCerdas'
+        document.title = brandTitle
     }
 </script>
