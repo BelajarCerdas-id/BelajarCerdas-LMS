@@ -12,4 +12,4 @@ Artisan::command('inspire', function () {
 // without this they stay in_progress forever and their grade never appears
 // in teacher grading. The command is idempotent and cheap when nothing is
 // pending.
-Schedule::command('assessment:finalize-expired')->everyMinute()->withoutOverlapping();
+Schedule::command('assessment:finalize-expired')->everyMinute()->withoutOverlapping(10);
