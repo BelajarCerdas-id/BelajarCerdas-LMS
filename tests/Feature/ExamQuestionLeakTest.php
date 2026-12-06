@@ -148,6 +148,7 @@ class ExamQuestionLeakTest extends TestCase
             'tipe_soal' => 'MCQ',
             'question_source' => 'manual',
             'status_bank_soal' => 'Publish',
+            'explanation' => 'Jakarta adalah ibu kota Indonesia.',
         ]);
 
         LmsQuestionOption::create([
@@ -267,16 +268,38 @@ class ExamQuestionLeakTest extends TestCase
             'status' => 'in_progress',
         ]);
 
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->id)->firstOrFail();
+
+        StudentAssessmentAnswer::create([
+            'student_id' => $seed['student']->id,
+            'school_assessment_id' => $assessment->id,
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'question_score' => 100,
+            'status_answer' => 'draft',
+            'teacher_feedback' => 'revisi',
+        ]);
+
         $payload = $this->callForm($seed, $assessment);
 
         $this->assertSame('active', $payload['status']);
         $this->assertFalse($payload['requires_start']);
+        $this->assertFalse($payload['answers_released']);
         $this->assertNotEmpty($payload['data']);
         $this->assertSame('Ibu kota Indonesia adalah?', $payload['data'][0]['lms_question_bank']['questions']);
 
         $options = $payload['data'][0]['lms_question_bank']['lms_question_option'];
         $this->assertArrayNotHasKey('is_correct', $options[0]);
         $this->assertArrayNotHasKey('is_correct', $options[1]);
+
+        // The answer oracle must not leak during a live attempt.
+        $this->assertArrayNotHasKey('explanation', $payload['data'][0]['lms_question_bank']);
+
+        $answer = array_values($payload['questionsAnswer'])[0];
+        $this->assertArrayNotHasKey('is_correct', $answer);
+        $this->assertArrayNotHasKey('question_score', $answer);
+        $this->assertSame('draft', $answer['status_answer']);
+        $this->assertArrayNotHasKey('teacher_feedback', $answer);
     }
 
     public function test_finalized_attempt_still_receives_questions_for_result_rendering(): void
@@ -305,12 +328,28 @@ class ExamQuestionLeakTest extends TestCase
             'answer_value' => 'A',
             'question_score' => 100,
             'status_answer' => 'submitted',
+            'teacher_feedback' => 'bagus',
         ]);
 
         $payload = $this->callForm($seed, $assessment);
 
         $this->assertSame('expired', $payload['status']);
+        $this->assertTrue($payload['answers_released']);
         $this->assertNotEmpty($payload['data']);
         $this->assertNotEmpty($payload['questionsAnswer']);
+
+        // After finalization the review UI is allowed the answer oracle again.
+        $answer = array_values($payload['questionsAnswer'])[0];
+        $this->assertArrayHasKey('is_correct', $answer);
+        $this->assertArrayHasKey('question_score', $answer);
+        $this->assertTrue($answer['is_correct']);
+        $this->assertSame(100, $answer['question_score']);
+        $this->assertSame('bagus', $answer['teacher_feedback']);
+
+        $this->assertArrayHasKey('explanation', $payload['data'][0]['lms_question_bank']);
+        $this->assertSame(
+            'Jakarta adalah ibu kota Indonesia.',
+            $payload['data'][0]['lms_question_bank']['explanation']
+        );
     }
 }

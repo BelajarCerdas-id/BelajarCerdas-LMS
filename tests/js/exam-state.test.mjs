@@ -547,6 +547,169 @@ test('a non-empty active render never resurrects a finished (stopped/timed-out) 
     assert.equal(s.get('examFinished'), true, 'a finished exam must stay finished on a late form response');
 });
 
+// ---- review gates: the server strips correctness fields until an attempt is released ----
+
+function attemptedFormResponse(extra = {}) {
+    const response = emptyFormResponse('active');
+    response.user = { student_profile: { nama_lengkap: 'Siswa' } };
+    response.attempt = { status: 'in_progress' };
+    response.schoolAssessment = { show_answer: true, show_score: true, assessment_category: 'uh' };
+    response.data = [{
+        id: 900,
+        question_weight: 10,
+        lms_question_bank: {
+            tipe_soal: 'pg',
+            mapel: { mata_pelajaran: 'Matematika' },
+            questions: '<p>Soal?</p>',
+            header_item: '',
+            lms_question_option: [
+                { options_key: 'A', options_value: 'Opsi A' },
+                { options_key: 'B', options_value: 'Opsi B' },
+            ],
+        },
+    }];
+    // live payload: is_correct / question_score / explanation are absent
+    response.questionsAnswer = { 900: { status_answer: 'submitted', answer_value: 'A' } };
+    return Object.assign(response, extra);
+}
+
+function renderCapturingForm(s, response) {
+    const captured = [];
+    const base = s.sandbox.$;
+    const wrapper = (sel) => {
+        const obj = base(sel);
+        if (sel === '#form-assessment-test') {
+            obj.append = (html) => { captured.push(String(html)); return obj; };
+        }
+        return obj;
+    };
+    wrapper.ajax = base.ajax;
+    wrapper.fn = base.fn;
+    s.sandbox.$ = wrapper;
+    s.run('examStarted = true;');
+    s.run('renderAssessmentFormContent(0, ' + JSON.stringify(response) + ')');
+    return captured.join('\n');
+}
+
+test('a live attempt with show_answer never renders the review UI before answers are released', () => {
+    const s = createExamSandbox();
+    const html = renderCapturingForm(s, attemptedFormResponse({ answers_released: false }));
+
+    assert.ok(html.length > 0, 'the form was rendered');
+    assert.ok(!html.includes('Lihat Pembahasan'), 'no explanation button while answers are withheld');
+    assert.ok(html.includes('Jawaban Benar/Salah'), 'the placeholder button stays');
+    assert.ok(!html.includes('>Jawaban Salah</button>'), 'no wrong button from undefined is_correct');
+    assert.ok(!html.includes('text-red-600'), 'no wrong badge on the question number');
+    assert.ok(!html.includes('bg-red-200'), 'no wrong option badge');
+});
+
+test('the same render shows the review UI once the server releases the answers', () => {
+    const s = createExamSandbox();
+    const response = attemptedFormResponse({ answers_released: true });
+    response.questionsAnswer = { 900: { status_answer: 'submitted', answer_value: 'A', is_correct: true, question_score: 10 } };
+    const html = renderCapturingForm(s, response);
+
+    assert.ok(html.includes('Lihat Pembahasan'), 'explanation button appears after release');
+    assert.ok(html.includes('Jawaban Benar</button>'), 'correct button appears after release');
+});
+
+// a single-question form whose answer is already submitted (so isAllAnswered is true)
+function singleQuestionResponse(question, answer, released) {
+    const response = emptyFormResponse('active');
+    response.user = { student_profile: { nama_lengkap: 'Siswa' } };
+    response.attempt = { status: 'in_progress' };
+    response.schoolAssessment = { show_answer: true, show_score: true, assessment_category: 'uh' };
+    response.answers_released = released;
+    response.data = [question];
+    response.questionsAnswer = { [question.id]: answer };
+    return response;
+}
+
+const essayQuestion = {
+    id: 901,
+    question_weight: 10,
+    lms_question_bank: {
+        tipe_soal: 'essay',
+        mapel: { mata_pelajaran: 'Bahasa Indonesia' },
+        questions: '<p>Jelaskan!</p>',
+        header_item: '',
+    },
+};
+
+const pgKompleksQuestion = {
+    id: 902,
+    question_weight: 10,
+    lms_question_bank: {
+        tipe_soal: 'pg_kompleks',
+        mapel: { mata_pelajaran: 'IPA' },
+        questions: '<p>Pilih pernyataan yang benar?</p>',
+        header_item: 'Pernyataan',
+        lms_question_option: [
+            { options_key: 'CAT1', options_value: 'Benar', extra_data: { side: 'category' } },
+            { options_key: 'CAT2', options_value: 'Salah', extra_data: { side: 'category' } },
+            { options_key: 'ITEM1', options_value: 'Air mendidih pada 100C', extra_data: { side: 'item', answer: 'CAT1' } },
+        ],
+    },
+};
+
+function assertNoReviewBanners(html) {
+    assert.ok(!html.includes('Mode Review Aktif'), 'no review-only banner while live');
+    assert.ok(!html.includes('Nilai Telah Dirilis'), 'no score-released banner while live');
+    assert.ok(!html.includes('Hasil Telah Dipublikasikan'), 'no published banner while live');
+}
+
+test('a live essay attempt withholds the teacher feedback and the status banners', () => {
+    const s = createExamSandbox();
+    // the client must not trust a teacher_feedback that slipped through: gate on answers_released
+    const html = renderCapturingForm(s, singleQuestionResponse(
+        essayQuestion,
+        { status_answer: 'submitted', answer_value: 'Jawaban saya', teacher_feedback: 'Bagus sekali' },
+        false,
+    ));
+
+    assert.ok(html.includes('Jelaskan!'), 'the question itself still renders');
+    assert.ok(!html.includes('Teacher Feedback'), 'teacher feedback stays hidden while the attempt is live');
+    assert.ok(!html.includes('Bagus sekali'), 'the feedback text never reaches the DOM');
+    assertNoReviewBanners(html);
+});
+
+test('a live PG Kompleks attempt shows no review legend and keeps the inputs editable', () => {
+    const s = createExamSandbox();
+    const html = renderCapturingForm(s, singleQuestionResponse(
+        pgKompleksQuestion,
+        { status_answer: 'submitted', answer_value: { ITEM1: 'CAT2' } },
+        false,
+    ));
+
+    assert.ok(html.includes('Air mendidih pada 100C'), 'the matrix still renders');
+    assert.ok(!html.includes('Jawabanmu'), 'no per-cell answer badge while live');
+    assert.ok(!html.includes('bg-red-100'), 'no wrong cell shading while live');
+    assert.ok(!html.includes('Jawaban Salah'), 'no review legend while live');
+    assert.ok(!html.includes('onclick="return false"'), 'inputs are not forced read-only by the review path');
+    assertNoReviewBanners(html);
+});
+
+test('the same live card renders feedback, review marks and a banner once answers are released', () => {
+    const essay = createExamSandbox();
+    const essayHtml = renderCapturingForm(essay, singleQuestionResponse(
+        essayQuestion,
+        { status_answer: 'submitted', answer_value: 'Jawaban saya', teacher_feedback: 'Bagus sekali', question_score: 8 },
+        true,
+    ));
+    assert.ok(essayHtml.includes('Teacher Feedback'), 'teacher feedback appears after release');
+    assert.ok(essayHtml.includes('Bagus sekali'));
+    assert.ok(essayHtml.includes('Hasil Telah Dipublikasikan'), 'published banner appears after release');
+
+    const kompleks = createExamSandbox();
+    const kompleksHtml = renderCapturingForm(kompleks, singleQuestionResponse(
+        pgKompleksQuestion,
+        { status_answer: 'submitted', answer_value: { ITEM1: 'CAT2' } },
+        true,
+    ));
+    assert.ok(kompleksHtml.includes('Jawabanmu'), 'answer badge appears after release');
+    assert.ok(kompleksHtml.includes('onclick="return false"'), 'review path freezes the inputs');
+});
+
 test('a forced form fetch that arrives mid-flight is queued, not stacked', () => {
     const s = createExamSandbox();
     const formUrls = () => s.ajaxCalls.filter((c) => /\/form\//.test(c.url));

@@ -398,6 +398,9 @@ function renderAssessmentFormContent(selectedIndex, response) {
     const questionType = question?.lms_question_bank?.tipe_soal?.toLowerCase();
     const showScore = response.schoolAssessment.show_score ?? false;
     const showAnswer = response.schoolAssessment.show_answer ?? false;
+    // Server menghapus is_correct / question_score / explanation selama attempt masih berjalan.
+    // UI koreksi hanya boleh dirender kalau server benar-benar merilis field tersebut.
+    const answersReleased = response.answers_released === true;
 
     if (question) {
         const totalSoal = questions.length;
@@ -453,7 +456,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
             const userAnswers = Array.isArray(rawAnswer) ? rawAnswer.map(value => String(value).trim().toLowerCase()) : rawAnswer !== null && rawAnswer !== undefined
                 ? [String(rawAnswer).trim().toLowerCase()] : [];
 
-            const isResultVisible = isAllAnswered && showAnswer && answerStatus === 'submitted';
+            const isResultVisible = answersReleased && isAllAnswered && showAnswer && answerStatus === 'submitted';
 
             return shuffleOptions.map((item, index) => {
                 const optKey = String(item.options_key).trim();
@@ -658,7 +661,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
                         `;
             }
 
-            if (questionType === 'essay' && isAllAnswered && showAnswer && teacherFeedback) {
+            if (questionType === 'essay' && answersReleased && isAllAnswered && showAnswer && teacherFeedback) {
 
                 renderEssay += `
                             <div class="mt-6 p-5 rounded-2xl bg-purple-50 border border-purple-200">
@@ -714,7 +717,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
                 }
 
             } else {
-                if (isAllAnswered && showAnswer) {
+                if (answersReleased && isAllAnswered && showAnswer) {
                     if (answer?.status_answer === 'submitted') {
                         if (answer?.is_correct === true) {
                             statusClassNumberQuestions = '!bg-green-200 text-green-600 font-bold';
@@ -754,7 +757,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
             let correctAnswer = '';
 
             // panel kunci jawaban hanya dirender saat data kunci masih ada dari server
-            if (isAllAnswered && showAnswer && leftItems.some(item => item.extra_data?.pair_with)) {
+            if (answersReleased && isAllAnswered && showAnswer && leftItems.some(item => item.extra_data?.pair_with)) {
                 correctAnswer = `
                             <div class="relative matching-container bg-green-50 border border-green-200 rounded-2xl p-6 mt-8 shadow-sm">
     
@@ -878,7 +881,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
                 }
             }
 
-            const isReviewMode = isAllAnswered && showAnswer;
+            const isReviewMode = answersReleased && isAllAnswered && showAnswer;
 
             return `
                         <div class="overflow-x-auto mt-6">
@@ -1045,7 +1048,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
 
         let explanationButtonHTML = '';
 
-        if (isAllAnswered && showAnswer) {
+        if (answersReleased && isAllAnswered && showAnswer) {
             explanationButtonHTML = `
                         <button type="button" id="btn-show-explanation" data-question-id="${question.id}" class="bg-[#0071BC] text-white px-5 py-2.5 
                             rounded-md shadow-md hover:shadow-lg transition-all duration-200 text-sm font-semibold cursor-pointer">
@@ -1057,7 +1060,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
         let buttonCorrectOrWrongHTML = '';
 
         if (questionType !== 'essay') {
-            buttonCorrectOrWrongHTML = isAllAnswered && showAnswer
+            buttonCorrectOrWrongHTML = answersReleased && isAllAnswered && showAnswer
                 ? (isCorrect
                     ? `<button class="border border-gray-300 px-5 py-2.5 text-xs lg:text-sm text-center bg-green-200 text-green-600 font-bold rounded-md" disabled>Jawaban Benar</button>`
                     : `<button class="border border-gray-300 px-5 py-2.5 text-xs lg:text-sm text-center bg-red-200 text-red-600 font-bold opacity-70 rounded-md" disabled>Jawaban Salah</button>`)
@@ -1110,7 +1113,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
             }
 
             // ===== CASE 1: Review Only =====
-            if (isAllAnswered && !showScore && showAnswer) {
+            if (answersReleased && isAllAnswered && !showScore && showAnswer) {
                 return `
                             <div class="mb-6 p-5 rounded-2xl bg-yellow-50 border border-yellow-200">
                                 <div class="flex items-start gap-3">
@@ -1132,7 +1135,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
             }
 
             // ===== CASE 2: Score Only =====
-            if (isAllAnswered && showScore && !showAnswer) {
+            if (answersReleased && isAllAnswered && showScore && !showAnswer) {
                 return `
                             <div class="mb-6 p-5 rounded-2xl bg-blue-50 border border-blue-200">
                                 <div class="flex items-start gap-3">
@@ -1154,7 +1157,7 @@ function renderAssessmentFormContent(selectedIndex, response) {
             }
 
             // ===== CASE 3: Full Access =====
-            if (isAllAnswered && showScore && showAnswer) {
+            if (answersReleased && isAllAnswered && showScore && showAnswer) {
                 return `
                             <div class="mb-6 p-5 rounded-2xl bg-green-50 border border-green-200">
                                 <div class="flex items-start gap-3">

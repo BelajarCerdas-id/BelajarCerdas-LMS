@@ -584,22 +584,47 @@ class StudentAssessmentExamController extends Controller
         $canSeeQuestions = $attempt !== null && $status !== 'not_started';
         $requiresStart = $status === 'active' && $attempt === null;
 
+        // A live attempt must not carry the answer oracle (correct option flags,
+        // per-answer scores or the bank explanation) or a student can read the
+        // JSON mid-exam. The oracle is released only once the attempt is no
+        // longer live (submitted / timeout / cheating / finalized) so the
+        // end-of-exam review UI still renders.
+        $liveAttempt = $attempt !== null && $attempt->status === 'in_progress' && !$attempt->finalized_at;
+        $answersReleased = $attempt !== null && !$liveAttempt;
+
         // kunci jawaban tidak boleh sampai ke browser; 'side' tetap dikirim untuk UI matching
-        $questions->each(function ($question) {
+        $questions->each(function ($question) use ($liveAttempt) {
             $bank = $question->LmsQuestionBank;
 
-            if ($bank && $bank->LmsQuestionOption) {
-                $bank->LmsQuestionOption->each(function ($opt) {
-                    unset($opt->is_correct);
+            if ($bank) {
+                if ($liveAttempt) {
+                    unset($bank->explanation);
+                }
 
-                    if (is_array($opt->extra_data)) {
-                        $extra = $opt->extra_data;
-                        unset($extra['answer'], $extra['pair_with']);
-                        $opt->extra_data = $extra;
-                    }
-                });
+                if ($bank->LmsQuestionOption) {
+                    $bank->LmsQuestionOption->each(function ($opt) {
+                        unset($opt->is_correct);
+
+                        if (is_array($opt->extra_data)) {
+                            $extra = $opt->extra_data;
+                            unset($extra['answer'], $extra['pair_with']);
+                            $opt->extra_data = $extra;
+                        }
+                    });
+                }
             }
         });
+
+        // Strip the per-answer oracle while the attempt is still live. Kept:
+        // status_answer / answer_value / grading_status / durations. Teacher
+        // feedback is withheld too: a teacher may grade or comment mid-attempt
+        // and the text can reveal the answer or score.
+        if ($liveAttempt) {
+            $questionsAnswer = $questionsAnswer->map(function ($data) {
+                unset($data['is_correct'], $data['question_score'], $data['teacher_feedback']);
+                return $data;
+            });
+        }
 
         return ExamStateHeaders::noStore(response()->json([
             'data' => $canSeeQuestions ? $questions : [],
@@ -624,6 +649,7 @@ class StudentAssessmentExamController extends Controller
             'assessment_title' => $assessment->SchoolAssessmentType->name,
             'semester' => $assessment->semester,
             'requires_start' => $requiresStart,
+            'answers_released' => $answersReleased,
             'resultTestHref' => '/lms/:role/:schoolName/:schoolId/curriculum/:curriculumId/subject/:mapelId/learning/assessment/:assessmentTypeId/semester/:semester/assessment/:assessmentId/result-test'
         ]));
     }
