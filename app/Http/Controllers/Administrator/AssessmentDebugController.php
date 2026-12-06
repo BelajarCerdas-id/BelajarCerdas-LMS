@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use App\Helpers\TimezoneHelper;
 use App\Services\LMS\AssessmentSummaryService\AssessmentSummaryService;
+use App\Services\LMS\ExamAttemptFinalizer;
 use App\Models\SchoolAssessmentQuestion;
 use App\Models\LmsQuestionBank;
 use App\Models\StudentAssessmentAnticheatViolation;
@@ -29,10 +30,12 @@ use Illuminate\View\View;
 class AssessmentDebugController extends Controller
 {
     protected AssessmentSummaryService $summaryService;
+    protected ExamAttemptFinalizer $finalizer;
 
-    public function __construct(AssessmentSummaryService $summaryService)
+    public function __construct(AssessmentSummaryService $summaryService, ExamAttemptFinalizer $finalizer)
     {
         $this->summaryService = $summaryService;
+        $this->finalizer = $finalizer;
     }
     /**
      * Otorisasi ketat: Hanya Administrator utama yang dapat mengakses
@@ -69,6 +72,10 @@ class AssessmentDebugController extends Controller
     public function getAttempts(Request $request): JsonResponse
     {
         $this->authorizeAdmin();
+
+        // Attempts stuck 'in_progress' past their deadline hide the student's
+        // real status from the debugger: finalize a bounded batch lazily.
+        $this->finalizer->finalizeExpiredThrottled(100);
 
         try {
             $search = $request->input('search');
@@ -877,6 +884,9 @@ class AssessmentDebugController extends Controller
     public function getAssessments(Request $request): JsonResponse
     {
         $this->authorizeAdmin();
+
+        // Keep assessment/attempt counts converging without unbounded work.
+        $this->finalizer->finalizeExpiredThrottled(100);
 
         try {
             $search = $request->input('search');

@@ -17,6 +17,7 @@ use App\Models\TeacherMapel;
 use App\Models\UserAccount;
 use App\Services\ClassName\ClassNameService;
 use App\Services\LMS\AssessmentSummaryService\AssessmentSummaryService;
+use App\Services\LMS\ExamAttemptFinalizer;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
@@ -28,10 +29,12 @@ class TeacherAssessmentGradingController extends Controller
 
 
     private $summaryService;
+    private ExamAttemptFinalizer $finalizer;
 
-    public function __construct(AssessmentSummaryService $summaryService)
+    public function __construct(AssessmentSummaryService $summaryService, ExamAttemptFinalizer $finalizer)
     {
         $this->summaryService = $summaryService;
+        $this->finalizer = $finalizer;
     }
 
     public function assessmentGradingManagement($role, $schoolName, $schoolId)
@@ -78,6 +81,15 @@ class TeacherAssessmentGradingController extends Controller
         $schoolClasses = $schoolClasses->filter(fn($item) => (int)app(ClassNameService::class)->extractClassLevel($item->SchoolClass->class_name) === $selectedClass)->values();
 
 		$assessments = $schoolClasses;
+
+        // Attempts left 'in_progress' after their deadline never produce a
+        // summary, so the management list shows them as unscored. Scope the
+        // sweep to this teacher's current assessment set (never global).
+        $scopedAssessmentIds = $assessments->pluck('id')->all();
+
+        if (!empty($scopedAssessmentIds)) {
+            $this->finalizer->finalizeExpired($assessments->pluck('id')->all(), 100);
+        }
         // Filter berdasarkan level kelas
         if ($selectedClass) {
             $assessments = $assessments->filter(function ($item) use ($selectedClass) {
@@ -181,6 +193,12 @@ class TeacherAssessmentGradingController extends Controller
         $allAssessmentIds = SchoolAssessment::where(function ($q) use ($rootAssessmentId) {
             $q->where('id', $rootAssessmentId)->orWhere('parent_assessment_id', $rootAssessmentId);
         })->pluck('id');
+
+        // Students who disconnected before /end were never finalized, so their
+        // drafts were never promoted and no summary exists. Finalize the
+        // expired ones for this assessment chain before reading the grades,
+        // bounded to keep a teacher request cheap.
+        $this->finalizer->finalizeExpired($allAssessmentIds->all(), 100);
 
         $assessmentMap = SchoolAssessment::whereIn('id', $allAssessmentIds)->get()->keyBy('id');
 
