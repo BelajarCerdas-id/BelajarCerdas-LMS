@@ -172,6 +172,7 @@ function createExamSandbox({ userId = '42', storage = createStorage(), clockStar
             }
             return null;
         },
+        querySelector: () => null,
         addEventListener() {},
     };
 
@@ -481,6 +482,102 @@ test('a pre-start poll that reports expired stops waiting without redirecting', 
     const checks = s.ajaxCalls.filter((c) => /check-assessment-status/.test(c.url)).length;
     s.intervals.at(-1)();
     assert.equal(s.ajaxCalls.filter((c) => /check-assessment-status/.test(c.url)).length, checks);
+});
+
+// ---- pre-attempt form: the server withholds questions until an attempt exists ----
+
+function emptyFormResponse(status) {
+    return {
+        status,
+        data: [],
+        questionsAnswer: {},
+        schoolAssessment: {},
+        start_date_iso: null,
+        end_date_iso: null,
+        timezone: 'Asia/Jakarta',
+        assessment_title: 'UH 1',
+        semester: 1,
+        resultTestHref: '/result',
+    };
+}
+
+test('an empty active form asks the student to start and never marks the exam finished', () => {
+    const s = createExamSandbox();
+    assert.equal(s.get('examStarted'), false);
+
+    const response = emptyFormResponse('active');
+    s.run('renderAssessmentFormContent(0, ' + JSON.stringify(response) + ')');
+
+    assert.ok(s.swalTitles.includes('Konfirmasi Mulai Assessment'), 'start confirmation is shown');
+    assert.equal(s.get('examFinished'), false, 'a pre-start empty render must not finish the exam');
+});
+
+test('an empty not_started form never marks the exam finished and does not prompt to start', () => {
+    const s = createExamSandbox();
+
+    const response = emptyFormResponse('not_started');
+    s.run('renderAssessmentFormContent(0, ' + JSON.stringify(response) + ')');
+
+    assert.equal(s.get('examFinished'), false, 'a closed window must not finish the exam');
+    assert.ok(!s.swalTitles.includes('Konfirmasi Mulai Assessment'), 'no start prompt before the window opens');
+});
+
+test('a non-empty active render never resurrects a finished (stopped/timed-out) exam', () => {
+    const s = createExamSandbox();
+    s.run('examFinished = true; examStarted = true;');
+
+    const response = emptyFormResponse('active');
+    response.data = [{
+        id: 900,
+        question_weight: 10,
+        lms_question_bank: {
+            tipe_soal: 'pg',
+            mapel: { mata_pelajaran: 'Matematika' },
+            questions: '<p>Soal?</p>',
+            header_item: '',
+            explanation: '',
+            lms_question_option: [
+                { options_key: 'A', options_value: 'Opsi A' },
+                { options_key: 'B', options_value: 'Opsi B' },
+            ],
+        },
+    }];
+    s.run('renderAssessmentFormContent(0, ' + JSON.stringify(response) + ')');
+
+    assert.equal(s.get('examFinished'), true, 'a finished exam must stay finished on a late form response');
+});
+
+test('a forced form fetch that arrives mid-flight is queued, not stacked', () => {
+    const s = createExamSandbox();
+    const formUrls = () => s.ajaxCalls.filter((c) => /\/form\//.test(c.url));
+
+    s.run('studentFormAssessment(0)');
+    assert.equal(formUrls().length, 1, 'first fetch issued');
+
+    // start-timer's forced fetch arrives while the first GET is still open
+    s.run('studentFormAssessment(0, true)');
+    assert.equal(formUrls().length, 1, 'no duplicate request while one is in flight');
+
+    // the first response lands: the queued forced fetch runs afterwards
+    formUrls()[0].success(emptyFormResponse('not_started'));
+    assert.equal(formUrls().length, 2, 'queued forced fetch fires after the first settles');
+    assert.match(formUrls()[1].url, /force_refresh=1/, 'the queued fetch is a forced refresh');
+});
+
+test('a forced form fetch queued behind a failed GET still runs', () => {
+    const s = createExamSandbox();
+    const formUrls = () => s.ajaxCalls.filter((c) => /\/form\//.test(c.url));
+
+    s.run('studentFormAssessment(0)');
+    assert.equal(formUrls().length, 1, 'first fetch issued');
+
+    s.run('studentFormAssessment(0, true)');
+    assert.equal(formUrls().length, 1, 'forced fetch queued while one is in flight');
+
+    // the first GET fails: the queued forced fetch must still drain
+    formUrls()[0].error({ status: 0 });
+    assert.equal(formUrls().length, 2, 'queued forced fetch fires after the error');
+    assert.match(formUrls()[1].url, /force_refresh=1/, 'the drained fetch is a forced refresh');
 });
 
 // ---- cache-flush preserver (components/script.blade.php) ----

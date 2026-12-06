@@ -75,6 +75,12 @@ let questions = [];
 let questionsAnswer = {};
 let examStarted = false;
 let cachedFormResponse = null;
+// one form GET at a time: on a mid-exam reload startTimer() and the initial
+// studentFormAssessment(0) run in parallel; a forced fetch that arrives while
+// another is in flight is queued, not stacked, so a duplicate render cannot
+// reset the current question's elapsed-time segment
+let formFetchInFlight = false;
+let formForceFetchQueued = false;
 
 // ============================================================
 //  IMAGE ATTACHMENT HELPERS FOR TEXT / ESSAY QUESTIONS
@@ -1565,11 +1571,27 @@ function renderAssessmentFormContent(selectedIndex, response) {
             window.MathJax.typesetPromise([formAssessment[0]]).catch(err => console.warn('MathJax error:', err));
         }
 
+    } else if (isBefore || isActive) {
+        // Exam window not open, or open but the student has not started an
+        // attempt yet. Never mark the exam finished here; the poll/confirm
+        // flow re-fetches the form once the attempt exists.
+        $('#btn-submit-end-assessment-test').hide();
+        $('#empty-message-assessment-form').show();
+        if (isActive && !examStarted) {
+            confirmStartExam();
+        }
     } else {
         examFinished = true;
         $('#btn-submit-end-assessment-test').hide();
         $('#btn-submit-exit-assessment-test').show();
         $('#empty-message-assessment-form').show();
+    }
+}
+
+function fetchAssessmentFormAfterStart() {
+    if (typeof studentFormAssessment !== 'function') return;
+    if (typeof questions === 'undefined' || !questions || questions.length === 0) {
+        studentFormAssessment(0, true);
     }
 }
 
@@ -1582,17 +1604,44 @@ function studentFormAssessment(selectedIndex = 0, forceFetch = false) {
         return;
     }
 
+    // coalesce concurrent fetches: remember a forced fetch that arrived while
+    // another GET is still open instead of firing a duplicate request/render
+    if (formFetchInFlight) {
+        if (forceFetch) formForceFetchQueued = true;
+        return;
+    }
+
     const refreshUrl = `/lms/${role}/${schoolName}/${schoolId}/curriculum/${curriculumId}/subject/${mapelId}/learning/assessment/${assessmentTypeId}/semester/${semester}/form/${assessmentId}` + (forceFetch ? `?force_refresh=1&_t=${Date.now()}` : '');
+
+    formFetchInFlight = true;
 
     $.ajax({
         url: refreshUrl,
         method: 'GET',
         success: function (response) {
+            formFetchInFlight = false;
             // anchor the client clock to the server (lab machine clocks can
             // be skewed; every expiry decision uses the corrected "now")
             applyExamServerClock(response);
             cachedFormResponse = response;
             renderAssessmentFormContent(selectedIndex, cachedFormResponse);
+
+            // a forced fetch that was requested mid-flight (e.g. start-timer
+            // opened the attempt while the pre-start empty form was loading)
+            if (formForceFetchQueued) {
+                formForceFetchQueued = false;
+                studentFormAssessment(selectedIndex, true);
+            }
+        },
+        error: function () {
+            formFetchInFlight = false;
+            // a forced fetch queued while this GET was open must still run:
+            // startTimer may have opened the attempt meanwhile, and dropping it
+            // would leave a running timer with no questions
+            if (formForceFetchQueued) {
+                formForceFetchQueued = false;
+                studentFormAssessment(selectedIndex, true);
+            }
         }
     });
 }
@@ -1765,8 +1814,6 @@ function confirmStartExam() {
             if (result.isConfirmed) {
                 examStarted = true;
                 enterFullscreen();
-                studentFormAssessment(0); // load soal pertama
-                startQuestionTimer(questions[0].id); // mulai timer soal pertama
                 startTimer(); // mulai timer global
                 checkAttemptStatus();
                 initAntiCheatSystem();

@@ -577,6 +577,13 @@ class StudentAssessmentExamController extends Controller
             $status = 'expired';
         }
 
+        // Questions may only reach a student who has actually opened an attempt.
+        // Before that (not_started / waiting_teacher) the payload would let them read
+        // the exam and hand it to an AI. openAttempt() is the only legitimate creator
+        // of an attempt, so its existence is the gate.
+        $canSeeQuestions = $attempt !== null && $status !== 'not_started';
+        $requiresStart = $status === 'active' && $attempt === null;
+
         // kunci jawaban tidak boleh sampai ke browser; 'side' tetap dikirim untuk UI matching
         $questions->each(function ($question) {
             $bank = $question->LmsQuestionBank;
@@ -595,8 +602,8 @@ class StudentAssessmentExamController extends Controller
         });
 
         return ExamStateHeaders::noStore(response()->json([
-            'data' => $questions,
-            'questionsAnswer' => $questionsAnswer,
+            'data' => $canSeeQuestions ? $questions : [],
+            'questionsAnswer' => $canSeeQuestions ? $questionsAnswer : [],
             'schoolAssessment' => $schoolAssessment,
             'user' => $user,
             'attempt' => $attempt ? [
@@ -616,6 +623,7 @@ class StudentAssessmentExamController extends Controller
             'server_now_iso' => $now->format('Y-m-d\TH:i:sP'),
             'assessment_title' => $assessment->SchoolAssessmentType->name,
             'semester' => $assessment->semester,
+            'requires_start' => $requiresStart,
             'resultTestHref' => '/lms/:role/:schoolName/:schoolId/curriculum/:curriculumId/subject/:mapelId/learning/assessment/:assessmentTypeId/semester/:semester/assessment/:assessmentId/result-test'
         ]));
     }

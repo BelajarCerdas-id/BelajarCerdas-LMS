@@ -200,6 +200,11 @@ function startTimer() {
                 if (examPaused) clearPausedState();
                 applyExamServerClock(response);
 
+                // the server withholds questions until an attempt exists; now that
+                // start-timer has opened it, fetch the form (guarded by the helper so a
+                // mid-exam reload with questions already loaded does not re-render)
+                if (typeof fetchAssessmentFormAfterStart === 'function') fetchAssessmentFormAfterStart();
+
                 const startTime = response.start_time;
                 const expireTime = response.expire_time;
                 localStorage.setItem(START_KEY, startTime);
