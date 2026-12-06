@@ -197,6 +197,30 @@ class ExamQuestionLeakTest extends TestCase
         return $assessment;
     }
 
+    private function seedSubmittedAttemptWithAnswer(array $seed, SchoolAssessment $assessment): void
+    {
+        StudentAssessmentAttempt::create([
+            'student_id' => $seed['student']->id,
+            'school_assessment_id' => $assessment->id,
+            'start_time' => now()->subHours(3),
+            'expire_time' => now()->subHours(2),
+            'status' => 'submitted',
+            'finalized_at' => now()->subHours(2),
+        ]);
+
+        $question = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->id)->firstOrFail();
+
+        StudentAssessmentAnswer::create([
+            'student_id' => $seed['student']->id,
+            'school_assessment_id' => $assessment->id,
+            'school_assessment_question_id' => $question->id,
+            'answer_value' => 'A',
+            'question_score' => 100,
+            'status_answer' => 'submitted',
+            'teacher_feedback' => 'bagus',
+        ]);
+    }
+
     private function callForm(array $seed, SchoolAssessment $assessment): array
     {
         $this->actingAs($seed['student']);
@@ -258,6 +282,8 @@ class ExamQuestionLeakTest extends TestCase
         $assessment = $this->seedAssessment($seed, [
             'start_date' => now()->subHour(),
             'end_date' => now()->addHour(),
+            'show_answer' => true,
+            'show_score' => true,
         ]);
 
         StudentAssessmentAttempt::create([
@@ -308,6 +334,8 @@ class ExamQuestionLeakTest extends TestCase
         $assessment = $this->seedAssessment($seed, [
             'start_date' => now()->subHours(3),
             'end_date' => now()->subHour(),
+            'show_answer' => true,
+            'show_score' => true,
         ]);
 
         StudentAssessmentAttempt::create([
@@ -351,5 +379,57 @@ class ExamQuestionLeakTest extends TestCase
             'Jakarta adalah ibu kota Indonesia.',
             $payload['data'][0]['lms_question_bank']['explanation']
         );
+    }
+
+    public function test_finalized_attempt_without_published_results_withholds_oracle(): void
+    {
+        $seed = $this->seedBase();
+        $assessment = $this->seedAssessment($seed, [
+            'start_date' => now()->subHours(3),
+            'end_date' => now()->subHour(),
+            'show_answer' => false,
+            'show_score' => false,
+        ]);
+
+        $this->seedSubmittedAttemptWithAnswer($seed, $assessment);
+
+        $payload = $this->callForm($seed, $assessment);
+
+        // Finalized but the teacher has not published results yet: no oracle.
+        $this->assertSame('expired', $payload['status']);
+        $this->assertFalse($payload['answers_released']);
+        $this->assertArrayNotHasKey('explanation', $payload['data'][0]['lms_question_bank']);
+
+        $answer = array_values($payload['questionsAnswer'])[0];
+        $this->assertArrayNotHasKey('is_correct', $answer);
+        $this->assertArrayNotHasKey('question_score', $answer);
+        $this->assertArrayNotHasKey('teacher_feedback', $answer);
+        $this->assertSame('submitted', $answer['status_answer']);
+    }
+
+    public function test_finalized_attempt_with_only_show_answer_releases_key_but_not_score(): void
+    {
+        $seed = $this->seedBase();
+        $assessment = $this->seedAssessment($seed, [
+            'start_date' => now()->subHours(3),
+            'end_date' => now()->subHour(),
+            'show_answer' => true,
+            'show_score' => false,
+        ]);
+
+        $this->seedSubmittedAttemptWithAnswer($seed, $assessment);
+
+        $payload = $this->callForm($seed, $assessment);
+
+        $this->assertSame('expired', $payload['status']);
+        $this->assertTrue($payload['answers_released']);
+        $this->assertArrayHasKey('explanation', $payload['data'][0]['lms_question_bank']);
+
+        $answer = array_values($payload['questionsAnswer'])[0];
+        $this->assertArrayHasKey('is_correct', $answer);
+        $this->assertTrue($answer['is_correct']);
+        $this->assertArrayHasKey('teacher_feedback', $answer);
+        $this->assertSame('bagus', $answer['teacher_feedback']);
+        $this->assertArrayNotHasKey('question_score', $answer);
     }
 }

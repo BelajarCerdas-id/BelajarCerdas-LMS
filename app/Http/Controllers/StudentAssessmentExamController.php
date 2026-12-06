@@ -586,18 +586,23 @@ class StudentAssessmentExamController extends Controller
 
         // A live attempt must not carry the answer oracle (correct option flags,
         // per-answer scores or the bank explanation) or a student can read the
-        // JSON mid-exam. The oracle is released only once the attempt is no
-        // longer live (submitted / timeout / cheating / finalized) so the
-        // end-of-exam review UI still renders.
+        // JSON mid-exam. Even after finalization the oracle is released only
+        // when the teacher has published it via show_answer / show_score, so a
+        // student who finishes early cannot read the answers before results are
+        // enabled and share them. The review UI still works once published.
+        $showAnswer = (bool) ($assessment->show_answer ?? false);
+        $showScore  = (bool) ($assessment->show_score ?? false);
         $liveAttempt = $attempt !== null && $attempt->status === 'in_progress' && !$attempt->finalized_at;
-        $answersReleased = $attempt !== null && !$liveAttempt;
+        $answersReleased = $attempt !== null && !$liveAttempt && ($showAnswer || $showScore);
+        $releaseAnswerKey = $attempt !== null && !$liveAttempt && $showAnswer;
+        $releaseScore     = $attempt !== null && !$liveAttempt && $showScore;
 
         // kunci jawaban tidak boleh sampai ke browser; 'side' tetap dikirim untuk UI matching
-        $questions->each(function ($question) use ($liveAttempt) {
+        $questions->each(function ($question) use ($releaseAnswerKey) {
             $bank = $question->LmsQuestionBank;
 
             if ($bank) {
-                if ($liveAttempt) {
+                if (!$releaseAnswerKey) {
                     unset($bank->explanation);
                 }
 
@@ -615,13 +620,20 @@ class StudentAssessmentExamController extends Controller
             }
         });
 
-        // Strip the per-answer oracle while the attempt is still live. Kept:
-        // status_answer / answer_value / grading_status / durations. Teacher
-        // feedback is withheld too: a teacher may grade or comment mid-attempt
-        // and the text can reveal the answer or score.
-        if ($liveAttempt) {
-            $questionsAnswer = $questionsAnswer->map(function ($data) {
-                unset($data['is_correct'], $data['question_score'], $data['teacher_feedback']);
+        // Strip the per-answer oracle unless the teacher published it. Kept:
+        // status_answer / answer_value / grading_status / durations. Answer key
+        // gates is_correct + teacher_feedback (feedback text can reveal the
+        // answer); show_score gates question_score independently.
+        if (!$releaseAnswerKey || !$releaseScore) {
+            $questionsAnswer = $questionsAnswer->map(function ($data) use ($releaseAnswerKey, $releaseScore) {
+                if (!$releaseAnswerKey) {
+                    unset($data['is_correct'], $data['teacher_feedback']);
+                }
+
+                if (!$releaseScore) {
+                    unset($data['question_score']);
+                }
+
                 return $data;
             });
         }
