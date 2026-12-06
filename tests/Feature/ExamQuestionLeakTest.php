@@ -156,6 +156,7 @@ class ExamQuestionLeakTest extends TestCase
             'options_key' => 'A',
             'options_value' => 'Jakarta',
             'is_correct' => 1,
+            'extra_data' => ['answer' => 'A', 'pair_with' => 'L1'],
         ]);
 
         LmsQuestionOption::create([
@@ -163,6 +164,7 @@ class ExamQuestionLeakTest extends TestCase
             'options_key' => 'B',
             'options_value' => 'Bandung',
             'is_correct' => 0,
+            'extra_data' => ['answer' => 'B', 'pair_with' => 'L2'],
         ]);
 
         $this->bankId = $bank->id;
@@ -317,6 +319,11 @@ class ExamQuestionLeakTest extends TestCase
         $options = $payload['data'][0]['lms_question_bank']['lms_question_option'];
         $this->assertArrayNotHasKey('is_correct', $options[0]);
         $this->assertArrayNotHasKey('is_correct', $options[1]);
+        // Live attempt: option keys stay hidden even with show_answer on.
+        $this->assertArrayNotHasKey('answer', $options[0]['extra_data']);
+        $this->assertArrayNotHasKey('pair_with', $options[0]['extra_data']);
+        $this->assertArrayNotHasKey('answer', $options[1]['extra_data']);
+        $this->assertArrayNotHasKey('pair_with', $options[1]['extra_data']);
 
         // The answer oracle must not leak during a live attempt.
         $this->assertArrayNotHasKey('explanation', $payload['data'][0]['lms_question_bank']);
@@ -379,6 +386,15 @@ class ExamQuestionLeakTest extends TestCase
             'Jakarta adalah ibu kota Indonesia.',
             $payload['data'][0]['lms_question_bank']['explanation']
         );
+
+        // Published answers restore the PG Kompleks / matching per-cell keys.
+        $options = $payload['data'][0]['lms_question_bank']['lms_question_option'];
+        $this->assertArrayNotHasKey('is_correct', $options[0]);
+        $this->assertArrayNotHasKey('is_correct', $options[1]);
+        $this->assertSame('A', $options[0]['extra_data']['answer']);
+        $this->assertSame('L1', $options[0]['extra_data']['pair_with']);
+        $this->assertSame('B', $options[1]['extra_data']['answer']);
+        $this->assertSame('L2', $options[1]['extra_data']['pair_with']);
     }
 
     public function test_finalized_attempt_without_published_results_withholds_oracle(): void
@@ -399,6 +415,12 @@ class ExamQuestionLeakTest extends TestCase
         $this->assertSame('expired', $payload['status']);
         $this->assertFalse($payload['answers_released']);
         $this->assertArrayNotHasKey('explanation', $payload['data'][0]['lms_question_bank']);
+
+        $options = $payload['data'][0]['lms_question_bank']['lms_question_option'];
+        $this->assertArrayNotHasKey('is_correct', $options[0]);
+        $this->assertArrayNotHasKey('is_correct', $options[1]);
+        $this->assertArrayNotHasKey('answer', $options[0]['extra_data']);
+        $this->assertArrayNotHasKey('pair_with', $options[0]['extra_data']);
 
         $answer = array_values($payload['questionsAnswer'])[0];
         $this->assertArrayNotHasKey('is_correct', $answer);
@@ -431,5 +453,11 @@ class ExamQuestionLeakTest extends TestCase
         $this->assertArrayHasKey('teacher_feedback', $answer);
         $this->assertSame('bagus', $answer['teacher_feedback']);
         $this->assertArrayNotHasKey('question_score', $answer);
+
+        // $releaseAnswerKey is independent of show_score: option keys still release.
+        $options = $payload['data'][0]['lms_question_bank']['lms_question_option'];
+        $this->assertSame('A', $options[0]['extra_data']['answer']);
+        $this->assertSame('L1', $options[0]['extra_data']['pair_with']);
+        $this->assertArrayNotHasKey('is_correct', $options[0]);
     }
 }

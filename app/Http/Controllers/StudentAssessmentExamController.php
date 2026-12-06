@@ -607,10 +607,10 @@ class StudentAssessmentExamController extends Controller
                 }
 
                 if ($bank->LmsQuestionOption) {
-                    $bank->LmsQuestionOption->each(function ($opt) {
+                    $bank->LmsQuestionOption->each(function ($opt) use ($releaseAnswerKey) {
                         unset($opt->is_correct);
 
-                        if (is_array($opt->extra_data)) {
+                        if (!$releaseAnswerKey && is_array($opt->extra_data)) {
                             $extra = $opt->extra_data;
                             unset($extra['answer'], $extra['pair_with']);
                             $opt->extra_data = $extra;
