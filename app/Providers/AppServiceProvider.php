@@ -2,8 +2,10 @@
 
 namespace App\Providers;
 
-use Illuminate\Support\ServiceProvider;
+use App\Support\SchoolFeature;
+use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -31,5 +33,8 @@ class AppServiceProvider extends ServiceProvider
                 app('debugbar')->disable();
             }
         }
+
+        // @feature('library') ... @endfeature — per-school feature access in Blade.
+        Blade::if('feature', fn (string $key) => SchoolFeature::enabledForCurrentUser($key));
     }
 }

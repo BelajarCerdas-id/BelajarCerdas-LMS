@@ -53,11 +53,13 @@ use App\Http\Controllers\TeacherGradeLedgerController;
 use App\Http\Middleware\AuthMiddleware;
 use App\Http\Middleware\CheckSchoolContract;
 use App\Http\Middleware\EnsureRoleAccess;
+use App\Http\Middleware\EnsureSchoolFeatureAccess;
 use App\Http\Middleware\RedirectIfAuthenticated;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\HeadmasterController;
 use App\Http\Controllers\Administrator\FoundationManagementController;
+use App\Http\Controllers\Administrator\SchoolFeatureAccessController;
 use App\Http\Controllers\Administrator\TkaTryout\TkaTryoutPeriodController;
 use App\Http\Controllers\Administrator\TkaTryout\TkaTryoutPeriodSchoolOverrideController;
 use App\Http\Controllers\Administrator\TkaTryout\TkaTryoutPeriodSessionController;
@@ -120,7 +122,7 @@ Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 // ROUTES DROPDOWN KURIKULUM, KELAS, MAPEL, BAB, SUB BAB moved inside the login middleware group below
 
 // MIDDLEWARE LOGIN
-Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class])->group(function () {
+Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class, EnsureSchoolFeatureAccess::class])->group(function () {
     // ROUTES DROPDOWN KURIKULUM, KELAS, MAPEL, BAB, SUB BAB
     Route::get('/kelas/{id}', [MasterAcademicController::class, 'getKelas']);
 
@@ -754,7 +756,15 @@ Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class])->group(funct
     
         // paginate
         Route::get('/lms/{role}/office-management/manage-user/paginate', [OfficeManagementController::class, 'paginateManageUser'])->name('lms.officeManagement.manage-user.paginate');
-        
+
+        // school feature access console (site admin only, enforced in the controller)
+        Route::prefix('/lms/{role}/office-management/school-feature-access')->group(function () {
+            Route::get('/', [SchoolFeatureAccessController::class, 'index'])->name('lms.officeManagement.schoolFeatureAccess.view');
+            Route::get('/paginate', [SchoolFeatureAccessController::class, 'paginateSchools'])->name('lms.officeManagement.schoolFeatureAccess.paginate');
+            Route::get('/{schoolId}', [SchoolFeatureAccessController::class, 'show'])->name('lms.officeManagement.schoolFeatureAccess.show');
+            Route::put('/{schoolId}', [SchoolFeatureAccessController::class, 'update'])->name('lms.officeManagement.schoolFeatureAccess.update');
+        });
+
         // ROUTES SCHOOL FOUNDATION MANAGEMENT (In Administrator)
         // views
         Route::get('/lms/{role}/school-foundation/manage', [FoundationManagementController::class, 'index'])->name('lms.schoolFoundation.manage.view'); 

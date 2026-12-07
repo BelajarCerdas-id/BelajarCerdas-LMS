@@ -170,4 +170,9 @@ class SchoolPartner extends Model
     {
         return $this->hasMany(TkaTryoutPeriodSchOverride::class, 'school_partner_id');
     }
+
+    public function SchoolFeatureAccess()
+    {
+        return $this->hasMany(SchoolFeatureAccess::class, 'school_partner_id');
+    }
 }

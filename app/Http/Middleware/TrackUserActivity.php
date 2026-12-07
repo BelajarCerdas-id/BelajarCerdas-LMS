@@ -115,6 +115,11 @@ class TrackUserActivity
         $routeName = (string) ($request->route()?->getName() ?? '');
         $path      = strtolower($request->path());
 
+        // 0. AKSES FITUR SEKOLAH (konsol administrator) — dicek sebelum cabang generik office-management
+        if (str_contains($path, 'school-feature-access')) {
+            return ['Site Admin', 'Akses Fitur Sekolah'];
+        }
+
         // 1. LIBRARY
         if (str_contains($routeName, 'library') || str_contains($path, 'library')) {
             if (str_contains($path, 'ppt') || str_contains($routeName, 'ppt')) {

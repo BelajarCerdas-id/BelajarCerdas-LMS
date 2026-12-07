@@ -1,0 +1,438 @@
+/**
+ * Akses Fitur Sekolah (Administrator)
+ * ------------------------------------
+ * Sidecar script for
+ * resources/views/features/lms/administrator/office-management/school-feature-access.blade.php
+ *
+ * Classic (non-module) script: jQuery + $.ajax for reads, fetch for the PUT
+ * update. Everything is scoped in an IIFE with an `sfa` prefix so it never
+ * collides with the other ~200 classic scripts that share the window scope.
+ */
+(function () {
+    'use strict';
+
+    var sfaCurrentPage = 1;
+    var sfaCurrentSchoolId = null;
+    var sfaCurrentSchoolName = '';
+    var sfaIsSaving = false;
+    var sfaSearchTimer = null;
+
+    var sfaGroupOrder = ['pembelajaran', 'asesmen', 'administrasi', 'lainnya'];
+
+    function sfaContainer() {
+        return document.getElementById('container-school-feature-access');
+    }
+
+    function sfaRole() {
+        var container = sfaContainer();
+        return container ? container.dataset.role : null;
+    }
+
+    function sfaBaseUrl() {
+        var role = sfaRole();
+        if (!role) return null;
+        return '/lms/' + role + '/office-management/school-feature-access';
+    }
+
+    function sfaCsrfToken() {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta && meta.getAttribute('content')) {
+            return meta.getAttribute('content');
+        }
+
+        var input = document.querySelector('input[name="_token"]');
+        return input ? input.value : '';
+    }
+
+    function sfaEscape(value) {
+        return String(value === null || value === undefined ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function sfaDecode(value) {
+        var holder = document.createElement('div');
+        holder.innerHTML = String(value === null || value === undefined ? '' : value);
+        return holder.textContent || '';
+    }
+
+    function sfaNotify(type, message) {
+        if (window.Swal && typeof window.Swal.fire === 'function') {
+            window.Swal.fire({
+                icon: type === 'error' ? 'error' : 'success',
+                title: type === 'error' ? 'Gagal' : 'Berhasil',
+                text: message || (type === 'error'
+                    ? 'Terjadi kesalahan, silakan coba lagi.'
+                    : 'Pengaturan berhasil disimpan.'),
+                confirmButtonColor: '#2563eb'
+            });
+            return;
+        }
+
+        window.alert(message || (type === 'error'
+            ? 'Terjadi kesalahan, silakan coba lagi.'
+            : 'Pengaturan berhasil disimpan.'));
+    }
+
+    /* ---------------------------------------------
+     * SCHOOL LIST
+     * ------------------------------------------- */
+
+    function sfaPaginateSchools(page, searchSchool) {
+        var base = sfaBaseUrl();
+        if (!base) return;
+
+        sfaCurrentPage = page || 1;
+
+        var $loading = $('#loading-school-feature-access');
+        var $tbody = $('#table-list-school-feature-access');
+        var $pagination = $('.pagination-container-school-feature-access');
+        var $empty = $('#empty-message-school-feature-access');
+        var $thead = $('.thead-school-feature-access');
+
+        $.ajax({
+            url: base + '/paginate',
+            method: 'GET',
+            data: {
+                page: sfaCurrentPage,
+                search_school: searchSchool || ''
+            },
+            beforeSend: function () {
+                $loading.show();
+                $tbody.empty();
+                $pagination.empty();
+                $empty.addClass('hidden');
+                $thead.addClass('hidden');
+            },
+            success: function (response) {
+                $loading.hide();
+                $tbody.empty();
+                $pagination.empty();
+
+                var rows = (response && response.data) ? response.data : [];
+
+                if (rows.length > 0) {
+                    $.each(rows, function (index, item) {
+                        var no = ((response.current_page - 1) * response.per_page) + index + 1;
+                        var nama = sfaEscape(item.nama_sekolah || '-');
+                        var npsn = sfaEscape(item.npsn || '-');
+                        var jenjang = sfaEscape(item.jenjang_sekolah || '-');
+                        var enabled = item.enabled_count === null || item.enabled_count === undefined ? 0 : item.enabled_count;
+                        var total = item.total_count === null || item.total_count === undefined ? 0 : item.total_count;
+
+                        $tbody.append('' +
+                            '<tr class="text-xs bg-gray-100">' +
+                                '<td class="px-4 py-4 text-center rounded-l-2xl">' + no + '</td>' +
+                                '<td class="px-4 py-4">' +
+                                    '<div class="flex items-center gap-3">' +
+                                        '<div class="w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center">' +
+                                            '<i class="fa-solid fa-school text-blue-500"></i>' +
+                                        '</div>' +
+                                        '<div>' +
+                                            '<h2 class="font-semibold text-gray-800">' + nama + '</h2>' +
+                                            '<p class="text-xs text-gray-500 mt-0.5">NPSN: ' + npsn + '</p>' +
+                                        '</div>' +
+                                    '</div>' +
+                                '</td>' +
+                                '<td class="text-center px-4 py-4">' +
+                                    '<span class="px-3 py-1 rounded-full bg-gray-200 text-gray-600 text-xs font-semibold">' + jenjang + '</span>' +
+                                '</td>' +
+                                '<td class="text-center px-4 py-4">' +
+                                    '<span class="px-3 py-1 rounded-full bg-blue-100 text-blue-600 text-xs font-semibold">' +
+                                        enabled + ' / ' + total +
+                                    '</span>' +
+                                '</td>' +
+                                '<td class="px-4 py-4 text-center rounded-r-2xl">' +
+                                    '<button type="button"' +
+                                        ' class="btn-open-school-feature-access h-10 px-4 rounded-xl bg-[#4189e0] hover:bg-blue-500 text-white text-xs font-semibold transition-all cursor-pointer"' +
+                                        ' data-school-id="' + sfaEscape(item.id) + '"' +
+                                        ' data-school-name="' + nama + '">' +
+                                        '<i class="fa-solid fa-sliders mr-1"></i>' +
+                                        'Atur Fitur' +
+                                    '</button>' +
+                                '</td>' +
+                            '</tr>'
+                        );
+                    });
+
+                    $pagination.html(response.links || '');
+                    sfaBindPaginationLinks();
+                    $thead.removeClass('hidden');
+                    $empty.addClass('hidden');
+                } else {
+                    $empty.removeClass('hidden');
+                    $thead.addClass('hidden');
+                }
+            },
+            error: function (xhr, status, error) {
+                $loading.hide();
+                console.error('Gagal memuat daftar sekolah:', status, error);
+                $empty.removeClass('hidden');
+                $thead.addClass('hidden');
+            }
+        });
+    }
+
+    function sfaBindPaginationLinks() {
+        $('.pagination-container-school-feature-access').off('click.sfaPagination', 'a').on('click.sfaPagination', 'a', function (event) {
+            event.preventDefault();
+
+            var href = this.getAttribute('href');
+            if (!href) return;
+
+            var match = href.match(/[?&]page=(\d+)/);
+            var page = match ? match[1] : 1;
+
+            sfaPaginateSchools(page, $('#search_school').val());
+        });
+    }
+
+    /* ---------------------------------------------
+     * FEATURE DETAIL MODAL
+     * ------------------------------------------- */
+
+    function sfaFeatureGroups(groups, features) {
+        var order = [];
+
+        if (groups && typeof groups === 'object') {
+            Object.keys(groups).forEach(function (key) {
+                order.push(key);
+            });
+        }
+
+        sfaGroupOrder.forEach(function (key) {
+            if (order.indexOf(key) === -1) order.push(key);
+        });
+
+        // Keep only groups that actually own at least one feature, in order.
+        return order.filter(function (key) {
+            return features.some(function (feature) {
+                return feature.group === key;
+            });
+        });
+    }
+
+    function sfaRenderFeatureCards(response) {
+        var $target = $('#feature-groups-school-feature-access');
+        $target.empty();
+
+        var groups = response.groups || {};
+        var features = response.features || [];
+
+        if (!features.length) {
+            $target.append(
+                '<div class="py-10 text-center text-sm text-gray-500">' +
+                    'Belum ada fitur yang dapat diatur untuk sekolah ini.' +
+                '</div>'
+            );
+            return;
+        }
+
+        sfaFeatureGroups(groups, features).forEach(function (groupKey) {
+            var label = groups[groupKey] || groupKey;
+            var groupFeatures = features.filter(function (feature) {
+                return feature.group === groupKey;
+            });
+
+            var $group = $(
+                '<div class="feature-group" data-group-key="' + sfaEscape(groupKey) + '">' +
+                    '<div class="flex items-center gap-2 mb-3">' +
+                        '<div class="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">' +
+                            '<i class="fa-solid fa-layer-group text-[#2563eb] text-sm"></i>' +
+                        '</div>' +
+                        '<h4 class="font-semibold text-gray-800">' + sfaEscape(label) + '</h4>' +
+                    '</div>' +
+                    '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 feature-card-list"></div>' +
+                '</div>'
+            );
+
+            var $list = $group.find('.feature-card-list');
+
+            groupFeatures.forEach(function (feature) {
+                var isOverride = feature.is_override === true;
+                var description = feature.description
+                    ? '<p class="text-xs text-gray-500 mt-1 leading-relaxed">' + sfaEscape(feature.description) + '</p>'
+                    : '';
+
+                $list.append(
+                    '<label class="flex items-start gap-3 p-4 rounded-2xl border border-gray-200 hover:border-blue-300 transition cursor-pointer">' +
+                        '<input type="checkbox"' +
+                            ' class="toggle feature-toggle mt-1"' +
+                            ' data-feature-key="' + sfaEscape(feature.key) + '"' +
+                            (feature.enabled ? ' checked' : '') + ' />' +
+                        '<div class="min-w-0">' +
+                            '<div class="flex flex-wrap items-center gap-2">' +
+                                '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(feature.label || feature.key) + '</span>' +
+                                '<span class="feature-default-badge badge badge-sm badge-ghost text-[10px] font-semibold"' +
+                                    (isOverride ? ' hidden' : '') + '>' +
+                                    'Default' +
+                                '</span>' +
+                            '</div>' +
+                            description +
+                        '</div>' +
+                    '</label>'
+                );
+            });
+
+            $target.append($group);
+        });
+    }
+
+    function sfaOpenSchool(schoolId, schoolName) {
+        var base = sfaBaseUrl();
+        if (!base || !schoolId) return;
+
+        sfaCurrentSchoolId = schoolId;
+        sfaCurrentSchoolName = schoolName || '';
+
+        var modal = document.getElementById('school-feature-access-modal');
+        var $loading = $('#loading-feature-access-detail');
+        var $error = $('#error-feature-access-detail');
+        var $target = $('#feature-groups-school-feature-access');
+
+        $('#school-feature-access-modal-school-name').text(sfaDecode(schoolName) || 'Akses Fitur Sekolah');
+        $('#school-feature-access-modal-school-npsn').text('Atur fitur yang dapat diakses oleh sekolah ini.');
+
+        $target.empty();
+        $error.addClass('hidden');
+        $loading.removeClass('hidden');
+
+        if (modal && typeof modal.showModal === 'function') {
+            modal.showModal();
+        }
+
+        $.ajax({
+            url: base + '/' + encodeURIComponent(schoolId),
+            method: 'GET',
+            success: function (response) {
+                $loading.addClass('hidden');
+
+                var school = response.school || {};
+                var nama = school.nama_sekolah || sfaDecode(sfaCurrentSchoolName);
+                var npsn = school.npsn ? 'NPSN: ' + school.npsn : 'Atur fitur yang dapat diakses oleh sekolah ini.';
+
+                $('#school-feature-access-modal-school-name').text(nama || 'Akses Fitur Sekolah');
+                $('#school-feature-access-modal-school-npsn').text(npsn);
+
+                sfaRenderFeatureCards(response);
+            },
+            error: function (xhr, status, error) {
+                $loading.addClass('hidden');
+                $error.removeClass('hidden');
+                console.error('Gagal memuat fitur sekolah:', status, error);
+            }
+        });
+    }
+
+    /* ---------------------------------------------
+     * SAVE
+     * ------------------------------------------- */
+
+    function sfaSaveSchoolFeatures() {
+        var base = sfaBaseUrl();
+        if (!base || !sfaCurrentSchoolId) return;
+        if (sfaIsSaving) return;
+
+        var features = {};
+
+        $('#feature-groups-school-feature-access').find('.feature-toggle').each(function () {
+            features[this.dataset.featureKey] = this.checked;
+        });
+
+        if (!Object.keys(features).length) {
+            sfaNotify('error', 'Tidak ada fitur yang dapat disimpan.');
+            return;
+        }
+
+        sfaIsSaving = true;
+
+        var $button = $('#save-school-feature-access');
+        $button.prop('disabled', true);
+
+        fetch(base + '/' + encodeURIComponent(sfaCurrentSchoolId), {
+            method: 'PUT',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': sfaCsrfToken()
+            },
+            body: JSON.stringify({
+                features: features,
+                _token: sfaCsrfToken()
+            })
+        })
+            .then(function (response) {
+                return response.json().catch(function () {
+                    return {};
+                }).then(function (body) {
+                    return { ok: response.ok, status: response.status, body: body };
+                });
+            })
+            .then(function (result) {
+                sfaIsSaving = false;
+                $button.prop('disabled', false);
+
+                if (result.ok && result.body && result.body.status === 'success') {
+                    var modal = document.getElementById('school-feature-access-modal');
+                    if (modal) modal.close();
+
+                    sfaNotify('success', result.body.message);
+                    sfaPaginateSchools(sfaCurrentPage, $('#search_school').val());
+                    return;
+                }
+
+                var message = (result.body && result.body.message)
+                    ? result.body.message
+                    : 'Gagal menyimpan pengaturan fitur.';
+
+                sfaNotify('error', message);
+            })
+            .catch(function (error) {
+                sfaIsSaving = false;
+                $button.prop('disabled', false);
+                console.error('Gagal menyimpan pengaturan fitur:', error);
+                sfaNotify('error', 'Terjadi kesalahan saat menyimpan pengaturan fitur.');
+            });
+    }
+
+    /* ---------------------------------------------
+     * BINDINGS
+     * ------------------------------------------- */
+
+    $(document).ready(function () {
+        if (!sfaContainer()) return;
+
+        sfaPaginateSchools(1, '');
+
+        $('#search_school').on('input', function () {
+            var value = $(this).val();
+
+            if (sfaSearchTimer) clearTimeout(sfaSearchTimer);
+
+            sfaSearchTimer = setTimeout(function () {
+                sfaPaginateSchools(1, value);
+            }, 300);
+        });
+    });
+
+    $(document).on('click', '.btn-open-school-feature-access', function (event) {
+        event.preventDefault();
+
+        sfaOpenSchool(
+            this.getAttribute('data-school-id'),
+            this.getAttribute('data-school-name')
+        );
+    });
+
+    $(document).on('click', '#save-school-feature-access', function (event) {
+        event.preventDefault();
+        sfaSaveSchoolFeatures();
+    });
+
+    // Expose the entry points for inline callers / debugging.
+    window.sfaOpenSchool = sfaOpenSchool;
+    window.sfaPaginateSchools = sfaPaginateSchools;
+})();
