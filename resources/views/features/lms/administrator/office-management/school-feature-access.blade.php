@@ -176,6 +176,17 @@
                         </div>
                     </div>
 
+                    <!-- ROLE TABS -->
+                    <div class="shrink-0 px-5 md:px-8 pt-4 pb-3 border-b border-gray-100">
+                        <p class="text-xs text-gray-400 mb-3 leading-relaxed">
+                            Pilih peran untuk mengatur fitur khusus peran. 'Semua Peran' menjadi nilai dasar yang diwarisi peran lain.
+                        </p>
+
+                        <div id="role-tabs-school-feature-access" class="flex flex-wrap gap-2" role="tablist" aria-label="Pilih peran">
+                            <!-- tab peran dirender oleh JS -->
+                        </div>
+                    </div>
+
                     <!-- SCROLLABLE BODY -->
                     <div class="overflow-y-auto px-5 md:px-8 py-6 md:py-7">
 

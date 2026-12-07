@@ -123,6 +123,67 @@ class SchoolFeatureConfigTest extends TestCase
     }
 
     /**
+     * @return array<string, array{0: ?string, 1: string}>
+     */
+    public static function canonicalRoleProvider(): array
+    {
+        return [
+            'siswa' => ['Siswa', 'siswa'],
+            'guru' => ['Guru', 'guru'],
+            'orang tua' => ['Orang Tua', 'orang_tua'],
+            'kepala sekolah' => ['Kepala Sekolah', 'kepala_sekolah'],
+            'wakil kepala sekolah' => ['Wakil Kepala Sekolah', 'wakil_kepala_sekolah'],
+            'wakil kesiswaan' => ['Wakil Kesiswaan', 'wakil_kesiswaan'],
+            'admin sekolah' => ['Admin Sekolah', 'admin_sekolah'],
+            'yayasan' => ['Yayasan', 'yayasan'],
+            'unknown role' => ['  Some Unknown Role  ', 'some unknown role'],
+            'null role' => [null, ''],
+        ];
+    }
+
+    #[DataProvider('canonicalRoleProvider')]
+    public function test_canonical_role_mapping(?string $role, string $expected): void
+    {
+        $this->assertSame($expected, $this->service()->canonicalRole($role));
+    }
+
+    public function test_roles_config_matches_canonical_roles(): void
+    {
+        $this->assertSame(
+            ['guru', 'siswa', 'orang_tua', 'kepala_sekolah', 'wakil_kepala_sekolah', 'wakil_kesiswaan', 'admin_sekolah', 'yayasan'],
+            array_keys($this->service()->roles())
+        );
+    }
+
+    public function test_every_definition_exposes_its_roles(): void
+    {
+        foreach ($this->service()->definitions() as $key => $definition) {
+            $this->assertNotEmpty($definition['roles'], "Definition [{$key}] has no roles.");
+
+            foreach ($definition['roles'] as $role) {
+                $this->assertArrayHasKey($role, $this->service()->roles(), "Definition [{$key}] uses unknown role [{$role}].");
+            }
+        }
+    }
+
+    public function test_proctor_roles_cover_every_staff_role_that_sees_the_proctor_menu(): void
+    {
+        $definitions = $this->service()->definitions();
+
+        $staffRoles = ['kepala_sekolah', 'wakil_kepala_sekolah', 'wakil_kesiswaan', 'yayasan'];
+
+        foreach ($staffRoles as $role) {
+            $this->assertContains($role, $definitions['proctor']['roles'], "proctor module hides [{$role}].");
+            $this->assertContains($role, $definitions['proctor.pic']['roles'], "proctor.pic hides [{$role}].");
+        }
+
+        // Untouched sub-features keep inheriting the module roles.
+        foreach (['proctor.dashboard', 'proctor.timeline', 'proctor.token'] as $subKey) {
+            $this->assertSame($definitions['proctor']['roles'], $definitions[$subKey]['roles'], "[{$subKey}] no longer inherits proctor roles.");
+        }
+    }
+
+    /**
      * @return array<string, array{0: string, 1: string, 2: ?string}>
      */
     public static function routeResolutionProvider(): array

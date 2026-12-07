@@ -8,10 +8,17 @@ use App\Models\SchoolPartner;
 use App\Services\SchoolFeature\SchoolFeatureService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\Rule;
 
 class SchoolFeatureAccessController extends Controller
 {
     public function __construct(private readonly SchoolFeatureService $features) {}
+
+    /** All roles including the '*' base scope, key => label. */
+    private function roleOptions(): array
+    {
+        return [SchoolFeatureAccess::ALL_ROLES => 'Semua Peran'] + $this->features->roles();
+    }
 
     /**
      * EnsureRoleAccess also lets "admin sekolah" into office-management, so the
@@ -31,6 +38,7 @@ class SchoolFeatureAccessController extends Controller
 
         return view('features.lms.administrator.office-management.school-feature-access', [
             'role' => $role,
+            'roles' => $this->roleOptions(),
             'groups' => config('school-features.groups'),
             'features' => config('school-features.features'),
         ]);
@@ -55,11 +63,12 @@ class SchoolFeatureAccessController extends Controller
         $definitions = $this->features->definitions();
         $modules = array_filter($definitions, fn (array $definition) => $definition['parent'] === null);
 
-        // One query for the whole page, then compute effective module state in memory.
+        // One query for the whole page; the list shows the base ('*') module count.
         $schoolIds = collect($paginator->items())->pluck('id')->all();
 
         $rowsBySchool = SchoolFeatureAccess::query()
             ->whereIn('school_partner_id', $schoolIds)
+            ->where('role', SchoolFeatureAccess::ALL_ROLES)
             ->get(['school_partner_id', 'feature_key', 'enabled'])
             ->groupBy('school_partner_id');
 
@@ -97,19 +106,31 @@ class SchoolFeatureAccessController extends Controller
         ]);
     }
 
-    public function show($role, $schoolId)
+    public function show(Request $request, $role, $schoolId)
     {
         $this->authorizeSiteAdmin();
 
         $school = SchoolPartner::findOrFail($schoolId);
 
+        $roles = $this->roleOptions();
+
+        $selectedRole = (string) $request->query('role', 'guru');
+
+        if (! array_key_exists($selectedRole, $roles)) {
+            $selectedRole = 'guru';
+        }
+
+        $matrix = $this->features->matrixFor($school->id, $selectedRole);
+
         $rows = SchoolFeatureAccess::query()
             ->where('school_partner_id', $school->id)
+            ->where('role', $selectedRole)
             ->get()
             ->keyBy('feature_key');
 
         $definitions = $this->features->definitions();
-        $matrix = $this->features->matrixFor($school->id);
+
+        $isBase = $selectedRole === SchoolFeatureAccess::ALL_ROLES;
 
         $modules = [];
 
@@ -118,13 +139,18 @@ class SchoolFeatureAccessController extends Controller
                 continue;
             }
 
+            if (! $isBase && ! in_array($selectedRole, $definition['roles'], true)) {
+                continue;
+            }
+
             $modules[$key] = [
                 'key' => $key,
                 'label' => $definition['label'],
                 'description' => $definition['description'],
                 'group' => $definition['group'],
+                'roles' => $definition['roles'],
                 'default' => $definition['default'],
-                'enabled' => (bool) ($matrix[$key] ?? $definition['default']),
+                'enabled' => (bool) ($matrix[$key] ?? false),
                 'is_override' => $rows->has($key),
                 'parent_enabled' => true,
                 'sub_features' => [],
@@ -138,10 +164,19 @@ class SchoolFeatureAccessController extends Controller
 
             $parent = $definition['parent'];
 
+            if (! isset($modules[$parent])) {
+                continue;
+            }
+
+            if (! $isBase && ! in_array($selectedRole, $definition['roles'], true)) {
+                continue;
+            }
+
             $modules[$parent]['sub_features'][] = [
                 'key' => $key,
                 'label' => $definition['label'],
                 'description' => $definition['description'],
+                'roles' => $definition['roles'],
                 'default' => $definition['default'],
                 'enabled' => (bool) ($matrix[$key] ?? false),
                 'is_override' => $rows->has($key),
@@ -160,6 +195,7 @@ class SchoolFeatureAccessController extends Controller
                 'label' => $module['label'],
                 'description' => $module['description'],
                 'group' => $module['group'],
+                'roles' => $module['roles'],
                 'default' => $module['default'],
                 'enabled' => $module['enabled'],
                 'is_override' => $module['is_override'],
@@ -171,6 +207,7 @@ class SchoolFeatureAccessController extends Controller
                     'label' => $sub['label'],
                     'description' => $sub['description'],
                     'group' => $module['group'],
+                    'roles' => $sub['roles'],
                     'default' => $sub['default'],
                     'enabled' => $sub['enabled'],
                     'is_override' => $sub['is_override'],
@@ -184,6 +221,8 @@ class SchoolFeatureAccessController extends Controller
                 'nama_sekolah' => $school->nama_sekolah,
                 'npsn' => $school->npsn,
             ],
+            'selected_role' => $selectedRole,
+            'roles' => $roles,
             'groups' => config('school-features.groups'),
             'modules' => $modules,
             'features' => $flat,
@@ -197,9 +236,11 @@ class SchoolFeatureAccessController extends Controller
         $school = SchoolPartner::findOrFail($schoolId);
 
         $data = $request->validate([
+            'role' => ['required', Rule::in(array_keys($this->roleOptions()))],
             'features' => 'required|array',
         ]);
 
+        $scope = (string) $data['role'];
         $definitions = $this->features->definitions();
 
         foreach ($data['features'] as $key => $value) {
@@ -211,6 +252,7 @@ class SchoolFeatureAccessController extends Controller
                 [
                     'school_partner_id' => $school->id,
                     'feature_key' => $key,
+                    'role' => $scope,
                 ],
                 [
                     'enabled' => (bool) $value,
@@ -219,8 +261,8 @@ class SchoolFeatureAccessController extends Controller
             );
         }
 
-        // A disabled module forces every child row off, so stale child rows
-        // cannot silently re-enable it later. Runs after the writes above.
+        // A disabled module forces every child row off in the same role scope,
+        // so stale child rows cannot silently re-enable it later.
         foreach ($data['features'] as $key => $value) {
             if (! isset($definitions[$key]) || $definitions[$key]['parent'] !== null || (bool) $value) {
                 continue;
@@ -235,6 +277,7 @@ class SchoolFeatureAccessController extends Controller
                     [
                         'school_partner_id' => $school->id,
                         'feature_key' => $subKey,
+                        'role' => $scope,
                     ],
                     [
                         'enabled' => false,

@@ -17,7 +17,22 @@
     var sfaIsSaving = false;
     var sfaSearchTimer = null;
 
+    var sfaSelectedRole = '*';
+    var sfaRoles = {};
+    var sfaIsLoadingRole = false;
+
     var sfaGroupOrder = ['pembelajaran', 'asesmen', 'administrasi', 'lainnya'];
+    var sfaRoleOrder = [
+        '*',
+        'guru',
+        'siswa',
+        'orang_tua',
+        'kepala_sekolah',
+        'wakil_kepala_sekolah',
+        'wakil_kesiswaan',
+        'admin_sekolah',
+        'yayasan'
+    ];
 
     function sfaContainer() {
         return document.getElementById('container-school-feature-access');
@@ -240,6 +255,67 @@
             '</div>';
     }
 
+    /* ---- ROLE TABS + CHIPS ---- */
+
+    function sfaRoleLabel(key) {
+        return (sfaRoles && sfaRoles[key]) ? sfaRoles[key] : key;
+    }
+
+    function sfaRoleChips(roles) {
+        if (!roles || !roles.length) return '';
+
+        var labels = [];
+        roles.forEach(function (key) {
+            labels.push(sfaRoleLabel(key));
+        });
+
+        if (!labels.length) return '';
+
+        return '<span class="role-chip inline-flex items-center rounded-full bg-gray-100 text-gray-500 px-2 py-0.5 text-[10px] font-medium">' +
+            sfaEscape(labels.join(', ')) +
+            '</span>';
+    }
+
+    function sfaRenderRoleTabs(roles, selected) {
+        var $target = $('#role-tabs-school-feature-access');
+        $target.empty();
+
+        if (!roles || !Object.keys(roles).length) {
+            $target.addClass('hidden');
+            return;
+        }
+
+        $target.removeClass('hidden');
+
+        var keys = [];
+        sfaRoleOrder.forEach(function (key) {
+            if (roles[key] !== undefined) keys.push(key);
+        });
+        Object.keys(roles).forEach(function (key) {
+            if (keys.indexOf(key) === -1) keys.push(key);
+        });
+
+        keys.forEach(function (key) {
+            var active = key === selected;
+
+            $target.append(
+                '<button type="button" role="tab"' +
+                    ' aria-selected="' + (active ? 'true' : 'false') + '"' +
+                    ' class="role-tab h-9 px-4 rounded-full border text-xs font-semibold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ' +
+                        (active
+                            ? 'bg-[#2563eb] border-[#2563eb] text-white shadow-sm'
+                            : 'bg-white border-gray-200 text-gray-600 hover:border-blue-300 hover:text-[#2563eb]') + '"' +
+                    ' data-role-key="' + sfaEscape(key) + '">' +
+                    sfaEscape(roles[key] || key) +
+                '</button>'
+            );
+        });
+    }
+
+    function sfaSetRoleTabsDisabled(disabled) {
+        $('#role-tabs-school-feature-access .role-tab').prop('disabled', !!disabled);
+    }
+
     /* ---- MODULE CARDS (module + sub-features) ---- */
 
     function sfaSubFeatureRow(sub, parentKey) {
@@ -254,6 +330,7 @@
                     '<div class="flex flex-wrap items-center gap-2">' +
                         '<span class="text-xs font-medium text-gray-700">' + sfaEscape(sub.label || sub.key) + '</span>' +
                         sfaDefaultBadge(sub.is_override === true) +
+                        sfaRoleChips(sub.roles) +
                     '</div>' +
                     sfaDescription(sub.description, 'text-[11px]') +
                 '</div>' +
@@ -291,6 +368,7 @@
                         '<div class="flex flex-wrap items-center gap-2">' +
                             '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(module.label || module.key) + '</span>' +
                             sfaDefaultBadge(module.is_override === true) +
+                            sfaRoleChips(module.roles) +
                             subCount +
                         '</div>' +
                         sfaDescription(module.description, 'text-xs') +
@@ -419,50 +497,92 @@
         sfaRenderFlatFeatures(response);
     }
 
-    function sfaOpenSchool(schoolId, schoolName) {
+    function sfaRenderSchoolHeader(response) {
+        var school = response.school || {};
+        var nama = school.nama_sekolah || sfaDecode(sfaCurrentSchoolName);
+        var npsn = school.npsn ? 'NPSN: ' + school.npsn : 'Atur fitur yang dapat diakses oleh sekolah ini.';
+
+        $('#school-feature-access-modal-school-name').text(nama || 'Akses Fitur Sekolah');
+        $('#school-feature-access-modal-school-npsn').text(npsn);
+    }
+
+    function sfaLoadSchoolFeatures(schoolId, role, isInitial) {
         var base = sfaBaseUrl();
         if (!base || !schoolId) return;
 
         sfaCurrentSchoolId = schoolId;
-        sfaCurrentSchoolName = schoolName || '';
+        sfaIsLoadingRole = true;
 
-        var modal = document.getElementById('school-feature-access-modal');
         var $loading = $('#loading-feature-access-detail');
         var $error = $('#error-feature-access-detail');
         var $target = $('#feature-groups-school-feature-access');
+        var $button = $('#save-school-feature-access');
+
+        $error.addClass('hidden');
+        sfaSetRoleTabsDisabled(true);
+
+        if (isInitial) {
+            $target.empty();
+            $loading.removeClass('hidden');
+        } else {
+            $loading.addClass('hidden');
+            $target.html(
+                '<div class="py-10 flex items-center justify-center gap-2 text-sm text-gray-500">' +
+                    '<span class="w-5 h-5 rounded-full border-2 border-blue-200 border-t-[#4189e0] animate-spin"></span>' +
+                    'Memuat fitur peran...' +
+                '</div>'
+            );
+        }
+
+        $button.prop('disabled', true);
+
+        $.ajax({
+            url: base + '/' + encodeURIComponent(schoolId) + '?role=' + encodeURIComponent(role || '*'),
+            method: 'GET',
+            success: function (response) {
+                sfaIsLoadingRole = false;
+                $loading.addClass('hidden');
+
+                sfaRoles = response.roles || sfaRoles;
+                sfaSelectedRole = response.selected_role || role || '*';
+
+                sfaRenderSchoolHeader(response);
+                sfaRenderRoleTabs(sfaRoles, sfaSelectedRole);
+                sfaRenderFeatureCards(response);
+
+                sfaSetRoleTabsDisabled(false);
+                $button.prop('disabled', false);
+            },
+            error: function (xhr, status, error) {
+                sfaIsLoadingRole = false;
+                $loading.addClass('hidden');
+                $error.removeClass('hidden');
+                $target.empty();
+                sfaSetRoleTabsDisabled(false);
+                $button.prop('disabled', false);
+                console.error('Gagal memuat fitur sekolah:', status, error);
+            }
+        });
+    }
+
+    function sfaOpenSchool(schoolId, schoolName) {
+        if (!sfaBaseUrl() || !schoolId) return;
+
+        sfaCurrentSchoolId = schoolId;
+        sfaCurrentSchoolName = schoolName || '';
+        sfaSelectedRole = '*';
+
+        var modal = document.getElementById('school-feature-access-modal');
 
         $('#school-feature-access-modal-school-name').text(sfaDecode(schoolName) || 'Akses Fitur Sekolah');
         $('#school-feature-access-modal-school-npsn').text('Atur fitur yang dapat diakses oleh sekolah ini.');
-
-        $target.empty();
-        $error.addClass('hidden');
-        $loading.removeClass('hidden');
+        $('#role-tabs-school-feature-access').empty();
 
         if (modal && typeof modal.showModal === 'function') {
             modal.showModal();
         }
 
-        $.ajax({
-            url: base + '/' + encodeURIComponent(schoolId),
-            method: 'GET',
-            success: function (response) {
-                $loading.addClass('hidden');
-
-                var school = response.school || {};
-                var nama = school.nama_sekolah || sfaDecode(sfaCurrentSchoolName);
-                var npsn = school.npsn ? 'NPSN: ' + school.npsn : 'Atur fitur yang dapat diakses oleh sekolah ini.';
-
-                $('#school-feature-access-modal-school-name').text(nama || 'Akses Fitur Sekolah');
-                $('#school-feature-access-modal-school-npsn').text(npsn);
-
-                sfaRenderFeatureCards(response);
-            },
-            error: function (xhr, status, error) {
-                $loading.addClass('hidden');
-                $error.removeClass('hidden');
-                console.error('Gagal memuat fitur sekolah:', status, error);
-            }
-        });
+        sfaLoadSchoolFeatures(schoolId, '*', true);
     }
 
     /* ---------------------------------------------
@@ -489,6 +609,7 @@
 
         var $button = $('#save-school-feature-access');
         $button.prop('disabled', true);
+        sfaSetRoleTabsDisabled(true);
 
         fetch(base + '/' + encodeURIComponent(sfaCurrentSchoolId), {
             method: 'PUT',
@@ -498,6 +619,7 @@
                 'X-CSRF-TOKEN': sfaCsrfToken()
             },
             body: JSON.stringify({
+                role: sfaSelectedRole || '*',
                 features: features,
                 _token: sfaCsrfToken()
             })
@@ -512,6 +634,7 @@
             .then(function (result) {
                 sfaIsSaving = false;
                 $button.prop('disabled', false);
+                sfaSetRoleTabsDisabled(false);
 
                 if (result.ok && result.body && result.body.status === 'success') {
                     var modal = document.getElementById('school-feature-access-modal');
@@ -531,6 +654,7 @@
             .catch(function (error) {
                 sfaIsSaving = false;
                 $button.prop('disabled', false);
+                sfaSetRoleTabsDisabled(false);
                 console.error('Gagal menyimpan pengaturan fitur:', error);
                 sfaNotify('error', 'Terjadi kesalahan saat menyimpan pengaturan fitur.');
             });
@@ -562,6 +686,19 @@
 
     $(document).on('change', '#feature-groups-school-feature-access .sub-feature-toggle', function () {
         sfaUpdateModuleCount($(this).closest('.feature-module'));
+    });
+
+    $(document).on('click', '#role-tabs-school-feature-access .role-tab', function (event) {
+        event.preventDefault();
+
+        if (sfaIsSaving || sfaIsLoadingRole) return;
+
+        var role = this.getAttribute('data-role-key');
+        if (!role || role === sfaSelectedRole || !sfaCurrentSchoolId) return;
+
+        sfaSelectedRole = role;
+        sfaSetRoleTabsDisabled(true);
+        sfaLoadSchoolFeatures(sfaCurrentSchoolId, role, false);
     });
 
     $(document).on('click', '.btn-open-school-feature-access', function (event) {

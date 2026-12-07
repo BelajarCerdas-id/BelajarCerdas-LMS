@@ -9,13 +9,43 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 /**
- * Per-school feature access control (module + sub-feature granularity).
+ * Per-school feature access control (module + sub-feature, role scoped).
  *
  * Everything here is request-scoped on purpose: Octane keeps workers alive, so
  * no static or singleton memoization of per-school/feature data is allowed.
  */
 class SchoolFeatureService
 {
+    /** DB role string (normalized) => canonical role key. */
+    private const ROLE_MAP = [
+        'siswa' => 'siswa',
+        'guru' => 'guru',
+        'orang tua' => 'orang_tua',
+        'kepala sekolah' => 'kepala_sekolah',
+        'wakil kepala sekolah' => 'wakil_kepala_sekolah',
+        'wakil kesiswaan' => 'wakil_kesiswaan',
+        'admin sekolah' => 'admin_sekolah',
+        'yayasan' => 'yayasan',
+    ];
+
+    /**
+     * Role tabs shown in the console (canonical key => label).
+     */
+    public function roles(): array
+    {
+        return (array) config('school-features.roles', []);
+    }
+
+    /**
+     * Map a DB role string to its canonical role key.
+     */
+    public function canonicalRole(?string $role): string
+    {
+        $normalized = strtolower(trim((string) $role));
+
+        return self::ROLE_MAP[$normalized] ?? $normalized;
+    }
+
     /**
      * Flattened catalog of modules and sub-features.
      *
@@ -25,6 +55,7 @@ class SchoolFeatureService
      *     'label' => string,
      *     'group' => string,
      *     'description' => string,
+     *     'roles' => array (canonical role keys),
      *     'default' => bool,
      *     'route_prefixes' => array,
      *     'path_prefixes' => array,
@@ -33,10 +64,12 @@ class SchoolFeatureService
     public function definitions(): array
     {
         $fallback = (bool) config('school-features.default', true);
+        $allRoles = array_keys($this->roles());
         $definitions = [];
 
         foreach ((array) config('school-features.features', []) as $key => $feature) {
             $moduleDefault = (bool) ($feature['default'] ?? $fallback);
+            $moduleRoles = (array) ($feature['roles'] ?? $allRoles);
 
             $definitions[$key] = [
                 'key' => $key,
@@ -44,6 +77,7 @@ class SchoolFeatureService
                 'label' => $feature['label'] ?? $key,
                 'group' => $feature['group'] ?? 'lainnya',
                 'description' => $feature['description'] ?? '',
+                'roles' => $moduleRoles,
                 'default' => $moduleDefault,
                 'route_prefixes' => (array) ($feature['route_prefixes'] ?? []),
                 'path_prefixes' => (array) ($feature['path_prefixes'] ?? []),
@@ -56,6 +90,7 @@ class SchoolFeatureService
                     'label' => $sub['label'] ?? $subKey,
                     'group' => $feature['group'] ?? 'lainnya',
                     'description' => $sub['description'] ?? '',
+                    'roles' => (array) ($sub['roles'] ?? $moduleRoles),
                     'default' => (bool) ($sub['default'] ?? $moduleDefault),
                     'route_prefixes' => (array) ($sub['route_prefixes'] ?? []),
                     'path_prefixes' => (array) ($sub['path_prefixes'] ?? []),
@@ -157,33 +192,47 @@ class SchoolFeatureService
     }
 
     /**
-     * Effective feature matrix for a school: every module and sub key.
+     * Effective feature matrix for a school, optionally scoped to a role.
      *
-     * module = row(module) ?? module.default
-     * sub    = module && (row(sub) ?? sub.default ?? module.default)
-     * A disabled module always forces its children off.
+     * Base scope ('*'): row(key,'*') ?? default; sub = parent && own.
+     * Role scope: rows for that role fall back to the '*' row, and a key whose
+     * roles do not include the role is always false.
      */
-    public function matrixFor(?int $schoolId): array
+    public function matrixFor(?int $schoolId, ?string $role = null): array
     {
         $schoolId = (int) $schoolId;
         $rows = [];
 
         if ($schoolId > 0) {
-            $rows = SchoolFeatureAccess::query()
+            $records = SchoolFeatureAccess::query()
                 ->where('school_partner_id', $schoolId)
-                ->pluck('enabled', 'feature_key')
-                ->all();
+                ->get(['feature_key', 'role', 'enabled']);
+
+            foreach ($records as $record) {
+                $rows[$record->feature_key.'|'.$record->role] = (bool) $record->enabled;
+            }
         }
 
-        return $this->matrixFromRows($rows);
+        return $this->matrixFromRows($rows, $role);
     }
 
     /**
-     * Build the effective matrix from raw feature rows (key => enabled).
+     * Build the effective matrix from raw feature rows keyed "key|role".
      */
-    public function matrixFromRows(array $rows): array
+    public function matrixFromRows(array $rows, ?string $role = null): array
     {
         $definitions = $this->definitions();
+        $scope = ($role === null || $role === '' || $role === SchoolFeatureAccess::ALL_ROLES)
+            ? SchoolFeatureAccess::ALL_ROLES
+            : $role;
+
+        // Unknown/custom roles fail open to the base scope instead of locking
+        // every feature out (e.g. "Wakil Kurikulum"). Known roles still honour
+        // each feature's roles list below.
+        if ($scope !== SchoolFeatureAccess::ALL_ROLES && ! array_key_exists($scope, $this->roles())) {
+            $scope = SchoolFeatureAccess::ALL_ROLES;
+        }
+
         $matrix = [];
 
         foreach ($definitions as $key => $definition) {
@@ -191,9 +240,13 @@ class SchoolFeatureService
                 continue;
             }
 
-            $matrix[$key] = array_key_exists($key, $rows)
-                ? (bool) $rows[$key]
-                : (bool) $definition['default'];
+            if ($scope !== SchoolFeatureAccess::ALL_ROLES && ! in_array($scope, $definition['roles'], true)) {
+                $matrix[$key] = false;
+
+                continue;
+            }
+
+            $matrix[$key] = $this->rowValue($rows, $key, $scope, (bool) $definition['default']);
         }
 
         foreach ($definitions as $key => $definition) {
@@ -201,14 +254,40 @@ class SchoolFeatureService
                 continue;
             }
 
-            $own = array_key_exists($key, $rows)
-                ? (bool) $rows[$key]
-                : (bool) $definition['default'];
+            if ($scope !== SchoolFeatureAccess::ALL_ROLES && ! in_array($scope, $definition['roles'], true)) {
+                $matrix[$key] = false;
+
+                continue;
+            }
+
+            $own = $this->rowValue($rows, $key, $scope, (bool) $definition['default']);
 
             $matrix[$key] = ($matrix[$definition['parent']] ?? false) && $own;
         }
 
         return $matrix;
+    }
+
+    /**
+     * Role-scoped row lookup with fallback to the '*' (base) row.
+     */
+    private function rowValue(array $rows, string $key, string $scope, bool $default): bool
+    {
+        $scopedKey = $key.'|'.$scope;
+
+        if (array_key_exists($scopedKey, $rows)) {
+            return (bool) $rows[$scopedKey];
+        }
+
+        if ($scope !== SchoolFeatureAccess::ALL_ROLES) {
+            $baseKey = $key.'|'.SchoolFeatureAccess::ALL_ROLES;
+
+            if (array_key_exists($baseKey, $rows)) {
+                return (bool) $rows[$baseKey];
+            }
+        }
+
+        return $default;
     }
 
     /**
@@ -285,16 +364,21 @@ class SchoolFeatureService
             return true;
         }
 
-        $definitions = $this->definitions();
+        $definition = $this->definitions()[$key] ?? null;
 
-        $fallback = (bool) ($definitions[$key]['default'] ?? config('school-features.default', true));
+        if ($definition === null) {
+            return (bool) config('school-features.default', true);
+        }
 
         $matrix = request()->attributes->get('school_feature_matrix');
 
-        if ($matrix === null) {
-            return $fallback;
+        if ($matrix !== null) {
+            return (bool) ($matrix[$key] ?? false);
         }
 
-        return (bool) ($matrix[$key] ?? $fallback);
+        $role = $this->canonicalRole(Auth::user()?->role);
+
+        return (bool) $definition['default']
+            && in_array($role, (array) $definition['roles'], true);
     }
 }

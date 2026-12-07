@@ -9,11 +9,14 @@ class SchoolFeatureAccess extends Model
 {
     use HasFactory;
 
+    public const ALL_ROLES = '*';
+
     protected $table = 'school_feature_access';
 
     protected $fillable = [
         'school_partner_id',
         'feature_key',
+        'role',
         'enabled',
         'updated_by',
     ];

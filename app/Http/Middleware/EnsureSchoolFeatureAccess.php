@@ -30,10 +30,12 @@ class EnsureSchoolFeatureAccess
             return $next($request);
         }
 
-        $matrix = $service->matrixFor($schoolId);
+        $role = $service->canonicalRole($user->role);
+        $matrix = $service->matrixFor($schoolId, $role);
 
-        // Set even for unmapped routes: the sidebar helper reads this attribute.
+        // Set even for unmapped routes: the sidebar helper reads these attributes.
         $request->attributes->set('school_feature_matrix', $matrix);
+        $request->attributes->set('school_feature_role', $role);
 
         $key = $service->keyForNameAndPath($request->route()?->getName(), $request->path());
 

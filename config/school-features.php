@@ -2,6 +2,16 @@
 
 return [
     'default' => true,
+    'roles' => [
+        'guru' => 'Guru',
+        'siswa' => 'Siswa',
+        'orang_tua' => 'Orang Tua',
+        'kepala_sekolah' => 'Kepala Sekolah',
+        'wakil_kepala_sekolah' => 'Wakil Kepala Sekolah',
+        'wakil_kesiswaan' => 'Wakil Kesiswaan',
+        'admin_sekolah' => 'Admin Sekolah',
+        'yayasan' => 'Yayasan',
+    ],
     'groups' => [
         'pembelajaran' => 'Pembelajaran',
         'asesmen' => 'Asesmen',
@@ -46,6 +56,7 @@ return [
     'features' => [
         'library' => [
             'label' => 'Perpustakaan',
+            'roles' => ['siswa', 'guru'],
             'group' => 'pembelajaran',
             'description' => 'Akses katalog perpustakaan, materi bacaan, LKPD, video, dan topik pembelajaran.',
             'default' => true,
@@ -91,6 +102,7 @@ return [
         ],
         'tka_tryout' => [
             'label' => 'Tryout TKA',
+            'roles' => ['siswa', 'orang_tua'],
             'group' => 'asesmen',
             'description' => 'Latihan, simulasi, dan tryout Tes Kemampuan Akademik untuk siswa dan orang tua.',
             'default' => true,
@@ -105,6 +117,7 @@ return [
             'sub_features' => [
                 'tka_tryout.simulation' => [
                     'label' => 'Latihan & Simulasi',
+                    'roles' => ['siswa'],
                     'description' => 'Latihan dan simulasi TKA beserta daftar mata pelajaran.',
                     'default' => true,
                     'route_prefixes' => ['student.tka-practice-test', 'student.tka-subject-list'],
@@ -112,6 +125,7 @@ return [
                 ],
                 'tka_tryout.exam' => [
                     'label' => 'Tryout / Ujian TKA',
+                    'roles' => ['siswa'],
                     'description' => 'Pelaksanaan tryout dan ujian TKA siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.student.tka-tryout', 'student.tka-tryout'],
@@ -119,6 +133,7 @@ return [
                 ],
                 'tka_tryout.parent_monitoring' => [
                     'label' => 'Monitoring Orang Tua',
+                    'roles' => ['orang_tua'],
                     'description' => 'Pemantauan hasil tryout TKA oleh orang tua.',
                     'default' => true,
                     'route_prefixes' => ['lms.parent.tka-tryout'],
@@ -128,6 +143,7 @@ return [
         ],
         'proctor' => [
             'label' => 'Pengawas Ujian',
+            'roles' => ['guru', 'admin_sekolah', 'kepala_sekolah', 'wakil_kepala_sekolah', 'wakil_kesiswaan', 'yayasan'],
             'group' => 'asesmen',
             'description' => 'Dasbor pengawasan ujian: daftar peserta, snapshot layar, token, dan permintaan buka kunci.',
             'default' => true,
@@ -167,6 +183,7 @@ return [
                 ],
                 'proctor.pic' => [
                     'label' => 'PIC & Buka Kunci',
+                    'roles' => ['guru', 'admin_sekolah', 'kepala_sekolah', 'wakil_kepala_sekolah', 'wakil_kesiswaan', 'yayasan'],
                     'description' => 'Penanggung jawab pengawasan dan persetujuan buka kunci ujian.',
                     'default' => true,
                     'route_prefixes' => ['lms.proctor.pic', 'lms.proctor.unlock', 'lms.proctor.approvers'],
@@ -183,6 +200,7 @@ return [
         ],
         'assessment' => [
             'label' => 'Asesmen & Bank Soal',
+            'roles' => ['guru', 'siswa', 'admin_sekolah'],
             'group' => 'asesmen',
             'description' => 'Kelola asesmen, bobot dan tipe penilaian, bank soal, pelaksanaan ujian, serta penilaian siswa.',
             'default' => true,
@@ -217,6 +235,7 @@ return [
             'sub_features' => [
                 'assessment.management' => [
                     'label' => 'Kelola Asesmen',
+                    'roles' => ['guru', 'admin_sekolah'],
                     'description' => 'Buat dan atur asesmen, tipe, bobot, serta riwayat kecurangan.',
                     'default' => true,
                     'route_prefixes' => [
@@ -230,6 +249,7 @@ return [
                 ],
                 'assessment.question_bank' => [
                     'label' => 'Bank Soal',
+                    'roles' => ['guru', 'admin_sekolah'],
                     'description' => 'Kelola dan rilis bank soal ke siswa.',
                     'default' => true,
                     'route_prefixes' => [
@@ -244,6 +264,7 @@ return [
                 ],
                 'assessment.grading' => [
                     'label' => 'Penilaian & Koreksi',
+                    'roles' => ['guru', 'admin_sekolah'],
                     'description' => 'Penilaian dan koreksi jawaban asesmen.',
                     'default' => true,
                     'route_prefixes' => ['lms.assessmentGrading'],
@@ -251,6 +272,7 @@ return [
                 ],
                 'assessment.exam' => [
                     'label' => 'Pelaksanaan Ujian',
+                    'roles' => ['siswa', 'guru'],
                     'description' => 'Pratinjau, pelaksanaan ujian siswa, timer, dan pelaporan tab.',
                     'default' => true,
                     'route_prefixes' => [
@@ -268,6 +290,7 @@ return [
                 ],
                 'assessment.projects' => [
                     'label' => 'Asesmen Proyek',
+                    'roles' => ['siswa', 'guru'],
                     'description' => 'Asesmen berbasis proyek dan pengumpulan tugas siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.studentProjectAssessment', 'lms.studentProjectSubmission'],
@@ -277,6 +300,7 @@ return [
         ],
         'content' => [
             'label' => 'Konten Pembelajaran',
+            'roles' => ['guru', 'siswa'],
             'group' => 'pembelajaran',
             'description' => 'Bank materi, rilis konten ke siswa, serta halaman belajar dan review materi.',
             'default' => true,
@@ -294,6 +318,7 @@ return [
             'sub_features' => [
                 'content.management' => [
                     'label' => 'Kelola Bank Materi',
+                    'roles' => ['guru'],
                     'description' => 'Buat dan kelola bank materi pembelajaran.',
                     'default' => true,
                     'route_prefixes' => [
@@ -305,6 +330,7 @@ return [
                 ],
                 'content.release' => [
                     'label' => 'Rilis Materi',
+                    'roles' => ['guru'],
                     'description' => 'Rilis materi pembelajaran ke siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.teacherContentForRelease'],
@@ -312,6 +338,7 @@ return [
                 ],
                 'content.student' => [
                     'label' => 'Materi Siswa',
+                    'roles' => ['siswa'],
                     'description' => 'Akses materi, belajar, dan review materi oleh siswa.',
                     'default' => true,
                     'route_prefixes' => [
@@ -326,6 +353,7 @@ return [
         ],
         'academic_documents' => [
             'label' => 'Dokumen Akademik Guru',
+            'roles' => ['guru', 'admin_sekolah', 'kepala_sekolah', 'wakil_kepala_sekolah'],
             'group' => 'administrasi',
             'description' => 'Dokumen administrasi akademik guru, termasuk registrasi guru.',
             'default' => true,
@@ -385,6 +413,7 @@ return [
         ],
         'academic_management' => [
             'label' => 'Manajemen Akademik',
+            'roles' => ['admin_sekolah'],
             'group' => 'administrasi',
             'description' => 'Kelola kelas, siswa, jurusan, kurikulum, fase, mapel, bab, dan pemetaan guru-mapel.',
             'default' => true,
@@ -462,6 +491,7 @@ return [
         ],
         'user_management' => [
             'label' => 'Manajemen Pengguna',
+            'roles' => ['admin_sekolah'],
             'group' => 'administrasi',
             'description' => 'Kelola akun, peran, dan data pengguna sekolah termasuk orang tua dan unggah massal.',
             'default' => true,
@@ -513,6 +543,7 @@ return [
         ],
         'attendance' => [
             'label' => 'Kehadiran',
+            'roles' => ['guru', 'siswa'],
             'group' => 'pembelajaran',
             'description' => 'Presensi pertemuan mata pelajaran dan rekap kehadiran siswa.',
             'default' => true,
@@ -546,6 +577,7 @@ return [
         ],
         'gradebook' => [
             'label' => 'Buku Nilai & Rapor',
+            'roles' => ['guru', 'kepala_sekolah', 'wakil_kepala_sekolah'],
             'group' => 'asesmen',
             'description' => 'Buku nilai, leger nilai, dan transkrip nilai akademik siswa.',
             'default' => true,
@@ -595,6 +627,7 @@ return [
         ],
         'extracurricular' => [
             'label' => 'Ekstrakurikuler',
+            'roles' => ['wakil_kesiswaan', 'admin_sekolah'],
             'group' => 'lainnya',
             'description' => 'Kelola kegiatan ekstrakurikuler, pendaftaran, dan kehadiran siswa.',
             'default' => true,
@@ -626,6 +659,7 @@ return [
         ],
         'polling' => [
             'label' => 'Polling',
+            'roles' => ['guru', 'siswa', 'kepala_sekolah', 'orang_tua'],
             'group' => 'lainnya',
             'description' => 'Polling kelas dan sekolah untuk guru, siswa, kepala sekolah, dan orang tua.',
             'default' => true,
@@ -639,6 +673,7 @@ return [
             'sub_features' => [
                 'polling.teacher' => [
                     'label' => 'Polling Guru',
+                    'roles' => ['guru'],
                     'description' => 'Polling yang dibuat dan dikelola guru.',
                     'default' => true,
                     'route_prefixes' => ['lms.teacherPolling'],
@@ -646,6 +681,7 @@ return [
                 ],
                 'polling.student' => [
                     'label' => 'Polling Siswa',
+                    'roles' => ['siswa'],
                     'description' => 'Polling untuk siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.studentPolling'],
@@ -653,6 +689,7 @@ return [
                 ],
                 'polling.headmaster' => [
                     'label' => 'Polling Kepala Sekolah',
+                    'roles' => ['kepala_sekolah'],
                     'description' => 'Polling untuk kepala sekolah.',
                     'default' => true,
                     'route_prefixes' => ['kepsek.polling'],
@@ -660,6 +697,7 @@ return [
                 ],
                 'polling.parent' => [
                     'label' => 'Polling Orang Tua',
+                    'roles' => ['orang_tua'],
                     'description' => 'Polling untuk orang tua.',
                     'default' => true,
                     'route_prefixes' => ['lms.parent.poll'],
@@ -669,6 +707,7 @@ return [
         ],
         'reflection' => [
             'label' => 'Refleksi',
+            'roles' => ['siswa', 'wakil_kesiswaan', 'kepala_sekolah'],
             'group' => 'pembelajaran',
             'description' => 'Refleksi harian siswa dan pengelolaan refleksi kesiswaan.',
             'default' => true,
@@ -681,6 +720,7 @@ return [
             'sub_features' => [
                 'reflection.daily' => [
                     'label' => 'Refleksi Harian',
+                    'roles' => ['siswa'],
                     'description' => 'Refleksi harian siswa dan pengisian refleksi kesiswaan.',
                     'default' => true,
                     'route_prefixes' => [
@@ -692,6 +732,7 @@ return [
                 ],
                 'reflection.management' => [
                     'label' => 'Kelola Refleksi',
+                    'roles' => ['wakil_kesiswaan', 'kepala_sekolah'],
                     'description' => 'Pengelolaan dan monitoring refleksi siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.student-vice-principal.reflection-management'],
@@ -701,6 +742,7 @@ return [
         ],
         'announcement' => [
             'label' => 'Pengumuman',
+            'roles' => ['siswa', 'guru', 'kepala_sekolah'],
             'group' => 'lainnya',
             'description' => 'Pengumuman sekolah untuk siswa dan guru.',
             'default' => true,
@@ -709,6 +751,7 @@ return [
             'sub_features' => [
                 'announcement.student' => [
                     'label' => 'Pengumuman Siswa',
+                    'roles' => ['siswa'],
                     'description' => 'Pengumuman untuk siswa.',
                     'default' => true,
                     'route_prefixes' => ['lms.studentAnnouncement'],
@@ -716,6 +759,7 @@ return [
                 ],
                 'announcement.teacher' => [
                     'label' => 'Pengumuman Guru',
+                    'roles' => ['guru'],
                     'description' => 'Pengumuman untuk guru.',
                     'default' => true,
                     'route_prefixes' => ['lms.teacher.pengumuman'],
@@ -723,6 +767,7 @@ return [
                 ],
                 'announcement.headmaster' => [
                     'label' => 'Pengumuman Kepala Sekolah',
+                    'roles' => ['kepala_sekolah'],
                     'description' => 'Pengumuman dari kepala sekolah.',
                     'default' => true,
                     'route_prefixes' => ['lms.kepsek.pengumuman'],
@@ -732,6 +777,7 @@ return [
         ],
         'headmaster' => [
             'label' => 'Dasbor Kepala Sekolah',
+            'roles' => ['kepala_sekolah', 'wakil_kepala_sekolah'],
             'group' => 'lainnya',
             'description' => 'Dasbor ringkasan dan monitoring untuk kepala sekolah.',
             'default' => true,
@@ -774,6 +820,7 @@ return [
         ],
         'parent' => [
             'label' => 'Portal Orang Tua',
+            'roles' => ['orang_tua'],
             'group' => 'lainnya',
             'description' => 'Portal orang tua untuk memantau perkembangan anak.',
             'default' => true,
