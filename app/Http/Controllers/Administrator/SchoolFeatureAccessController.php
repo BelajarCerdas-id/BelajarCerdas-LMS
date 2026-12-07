@@ -120,26 +120,36 @@ class SchoolFeatureAccessController extends Controller
             $selectedRole = 'guru';
         }
 
-        $matrix = $this->features->matrixFor($school->id, $selectedRole);
-
-        $rows = SchoolFeatureAccess::query()
-            ->where('school_partner_id', $school->id)
-            ->where('role', $selectedRole)
-            ->get()
-            ->keyBy('feature_key');
-
+        // One request returns every scope so the table never refetches per role.
+        $states = $this->features->matricesFor($school->id);
         $definitions = $this->features->definitions();
 
-        $isBase = $selectedRole === SchoolFeatureAccess::ALL_ROLES;
+        $overrideRows = SchoolFeatureAccess::query()
+            ->where('school_partner_id', $school->id)
+            ->get(['feature_key', 'role']);
+
+        $overrides = array_fill_keys(array_keys($roles), []);
+
+        foreach ($overrideRows as $row) {
+            if (! array_key_exists($row->role, $overrides)) {
+                $overrides[$row->role] = [];
+            }
+
+            if (! in_array($row->feature_key, $overrides[$row->role], true)) {
+                $overrides[$row->role][] = $row->feature_key;
+            }
+        }
+
+        foreach ($overrides as $scope => $keys) {
+            sort($overrides[$scope]);
+        }
+
+        $selectedOverrides = $overrides[$selectedRole] ?? [];
 
         $modules = [];
 
         foreach ($definitions as $key => $definition) {
             if ($definition['parent'] !== null) {
-                continue;
-            }
-
-            if (! $isBase && ! in_array($selectedRole, $definition['roles'], true)) {
                 continue;
             }
 
@@ -150,8 +160,8 @@ class SchoolFeatureAccessController extends Controller
                 'group' => $definition['group'],
                 'roles' => $definition['roles'],
                 'default' => $definition['default'],
-                'enabled' => (bool) ($matrix[$key] ?? false),
-                'is_override' => $rows->has($key),
+                'enabled' => (bool) ($states[$selectedRole][$key] ?? false),
+                'is_override' => in_array($key, $selectedOverrides, true),
                 'parent_enabled' => true,
                 'sub_features' => [],
             ];
@@ -164,29 +174,21 @@ class SchoolFeatureAccessController extends Controller
 
             $parent = $definition['parent'];
 
-            if (! isset($modules[$parent])) {
-                continue;
-            }
-
-            if (! $isBase && ! in_array($selectedRole, $definition['roles'], true)) {
-                continue;
-            }
-
             $modules[$parent]['sub_features'][] = [
                 'key' => $key,
                 'label' => $definition['label'],
                 'description' => $definition['description'],
                 'roles' => $definition['roles'],
                 'default' => $definition['default'],
-                'enabled' => (bool) ($matrix[$key] ?? false),
-                'is_override' => $rows->has($key),
+                'enabled' => (bool) ($states[$selectedRole][$key] ?? false),
+                'is_override' => in_array($key, $selectedOverrides, true),
                 'parent_enabled' => (bool) ($modules[$parent]['enabled'] ?? false),
             ];
         }
 
         $modules = array_values($modules);
 
-        // Flat, effective view for backward compatibility.
+        // Flat, effective view for the selected scope (backward compatibility).
         $flat = [];
 
         foreach ($modules as $module) {
@@ -225,6 +227,8 @@ class SchoolFeatureAccessController extends Controller
             'roles' => $roles,
             'groups' => config('school-features.groups'),
             'modules' => $modules,
+            'states' => $states,
+            'overrides' => $overrides,
             'features' => $flat,
         ]);
     }
@@ -235,61 +239,133 @@ class SchoolFeatureAccessController extends Controller
 
         $school = SchoolPartner::findOrFail($schoolId);
 
-        $data = $request->validate([
-            'role' => ['required', Rule::in(array_keys($this->roleOptions()))],
-            'features' => 'required|array',
-        ]);
+        $scopes = array_keys($this->roleOptions());
 
-        $scope = (string) $data['role'];
+        if ($request->has('changes')) {
+            $data = $request->validate([
+                'changes' => 'required|array|min:1',
+                'changes.*.feature_key' => 'required|string',
+                'changes.*.role' => ['required', Rule::in($scopes)],
+                'changes.*.enabled' => 'required|boolean',
+            ]);
+
+            $changes = $data['changes'];
+        } else {
+            // Legacy single-scope payload: {"role": "...", "features": {"key": bool}}.
+            $data = $request->validate([
+                'role' => ['required', Rule::in($scopes)],
+                'features' => 'required|array',
+            ]);
+
+            $changes = [];
+
+            foreach ($data['features'] as $key => $enabled) {
+                $changes[] = [
+                    'feature_key' => $key,
+                    'role' => $data['role'],
+                    'enabled' => (bool) $enabled,
+                ];
+            }
+        }
+
         $definitions = $this->features->definitions();
+        $prior = $this->features->matricesFor($school->id);
 
-        foreach ($data['features'] as $key => $value) {
+        // key|scope => change. Later entries overwrite earlier ones.
+        $pending = [];
+
+        foreach ($changes as $change) {
+            $key = (string) $change['feature_key'];
+
             if (! isset($definitions[$key])) {
                 continue;
             }
 
+            $definition = $definitions[$key];
+            $enabled = (bool) $change['enabled'];
+
+            // '*' only targets the feature's applicable roles; writing roles
+            // outside its list would create meaningless overrides.
+            $changeScopes = $change['role'] === SchoolFeatureAccess::ALL_ROLES
+                ? array_values(array_unique(array_merge([SchoolFeatureAccess::ALL_ROLES], $definition['roles'])))
+                : [$change['role']];
+
+            foreach ($changeScopes as $scope) {
+                // Explicit changes outside the feature's role list are inert:
+                // skip them rather than writing meaningless overrides.
+                if ($scope !== SchoolFeatureAccess::ALL_ROLES && ! in_array($scope, $definition['roles'], true)) {
+                    continue;
+                }
+
+                $from = (bool) ($prior[$scope][$key] ?? $definition['default']);
+
+                $pending[$key.'|'.$scope] = [
+                    'feature_key' => $key,
+                    'role' => $scope,
+                    'enabled' => $enabled,
+                    'from' => $from,
+                ];
+            }
+        }
+
+        // Parent-off cascade: only children that were effectively on before
+        // this request become real changes; already-off children emit nothing.
+        $cascade = [];
+
+        foreach ($pending as $entry) {
+            $definition = $definitions[$entry['feature_key']];
+
+            if ($definition['parent'] !== null || $entry['enabled']) {
+                continue;
+            }
+
+            foreach ($definitions as $subKey => $subDefinition) {
+                if ($subDefinition['parent'] !== $entry['feature_key']) {
+                    continue;
+                }
+
+                $scope = $entry['role'];
+                $priorValue = (bool) ($prior[$scope][$subKey] ?? $subDefinition['default']);
+
+                if (! $priorValue) {
+                    continue;
+                }
+
+                $mapKey = $subKey.'|'.$scope;
+
+                $cascade[$mapKey] = [
+                    'feature_key' => $subKey,
+                    'role' => $scope,
+                    'enabled' => false,
+                    // Keep the prior from when an explicit child change exists.
+                    'from' => $pending[$mapKey]['from'] ?? $priorValue,
+                ];
+            }
+        }
+
+        $pending = array_merge($pending, $cascade);
+
+        foreach ($pending as $entry) {
             SchoolFeatureAccess::updateOrCreate(
                 [
                     'school_partner_id' => $school->id,
-                    'feature_key' => $key,
-                    'role' => $scope,
+                    'feature_key' => $entry['feature_key'],
+                    'role' => $entry['role'],
                 ],
                 [
-                    'enabled' => (bool) $value,
+                    'enabled' => $entry['enabled'],
                     'updated_by' => Auth::id(),
                 ]
             );
         }
 
-        // A disabled module forces every child row off in the same role scope,
-        // so stale child rows cannot silently re-enable it later.
-        foreach ($data['features'] as $key => $value) {
-            if (! isset($definitions[$key]) || $definitions[$key]['parent'] !== null || (bool) $value) {
-                continue;
-            }
-
-            foreach ($definitions as $subKey => $definition) {
-                if ($definition['parent'] !== $key) {
-                    continue;
-                }
-
-                SchoolFeatureAccess::updateOrCreate(
-                    [
-                        'school_partner_id' => $school->id,
-                        'feature_key' => $subKey,
-                        'role' => $scope,
-                    ],
-                    [
-                        'enabled' => false,
-                        'updated_by' => Auth::id(),
-                    ]
-                );
-            }
-        }
+        $applied = array_values($pending);
 
         return response()->json([
             'status' => 'success',
             'message' => 'Akses fitur sekolah berhasil diperbarui.',
+            'count' => count($applied),
+            'applied' => $applied,
         ]);
     }
 }

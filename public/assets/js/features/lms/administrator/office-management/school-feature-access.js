@@ -4,9 +4,10 @@
  * Sidecar script for
  * resources/views/features/lms/administrator/office-management/school-feature-access.blade.php
  *
- * Classic (non-module) script: jQuery + $.ajax for reads, fetch for the PUT
- * update. Everything is scoped in an IIFE with an `sfa` prefix so it never
- * collides with the other ~200 classic scripts that share the window scope.
+ * Multi-role, table-based ACL with a local pending-change buffer.
+ * The school list still uses jQuery + $.ajax; the apply step uses fetch + PUT.
+ * Everything is scoped in an IIFE with an `sfa` prefix so it never collides
+ * with the other classic scripts that share the window scope.
  */
 (function () {
     'use strict';
@@ -14,12 +15,14 @@
     var sfaCurrentPage = 1;
     var sfaCurrentSchoolId = null;
     var sfaCurrentSchoolName = '';
-    var sfaIsSaving = false;
     var sfaSearchTimer = null;
 
-    var sfaSelectedRole = '*';
-    var sfaRoles = {};
-    var sfaIsLoadingRole = false;
+    // Local state for the currently opened school. Never replaced by the role
+    // filter; only initialised on open and patched after a successful save.
+    var sfaData = null;
+
+    // Change list snapshot shown in the confirmation dialog.
+    var sfaPendingApplyChanges = [];
 
     var sfaGroupOrder = ['pembelajaran', 'asesmen', 'administrasi', 'lainnya'];
     var sfaRoleOrder = [
@@ -33,6 +36,10 @@
         'admin_sekolah',
         'yayasan'
     ];
+
+    /* ---------------------------------------------
+     * SMALL HELPERS
+     * ------------------------------------------- */
 
     function sfaContainer() {
         return document.getElementById('container-school-feature-access');
@@ -57,6 +64,10 @@
 
         var input = document.querySelector('input[name="_token"]');
         return input ? input.value : '';
+    }
+
+    function sfaHas(obj, key) {
+        return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
     }
 
     function sfaEscape(value) {
@@ -90,6 +101,49 @@
         window.alert(message || (type === 'error'
             ? 'Terjadi kesalahan, silakan coba lagi.'
             : 'Pengaturan berhasil disimpan.'));
+    }
+
+    function sfaRoleRank(role) {
+        var index = sfaRoleOrder.indexOf(role);
+        return index === -1 ? 99 : index;
+    }
+
+    function sfaAllRoles() {
+        if (!sfaData) return [];
+        return Object.keys(sfaData.roles || {})
+            .filter(function (role) {
+                return role !== '*';
+            })
+            .sort(function (a, b) {
+                return sfaRoleRank(a) - sfaRoleRank(b);
+            });
+    }
+
+    /**
+     * Roles a feature actually applies to. A module uses its own `roles` array,
+     * a sub-feature uses the sub's array; when absent, fall back to every role.
+     */
+    function sfaApplicableRoles(featureKey) {
+        var info = (sfaData && sfaData.index) ? sfaData.index[featureKey] : null;
+        var roles = info && info.roles ? info.roles : null;
+
+        if (!roles || !roles.length) return sfaAllRoles();
+
+        return roles
+            .filter(function (role) {
+                return role && role !== '*';
+            })
+            .filter(function (role, index, list) {
+                return list.indexOf(role) === index;
+            })
+            .sort(function (a, b) {
+                return sfaRoleRank(a) - sfaRoleRank(b);
+            });
+    }
+
+    function sfaRoleLabel(role) {
+        var roles = (sfaData && sfaData.roles) ? sfaData.roles : {};
+        return roles[role] || role;
     }
 
     /* ---------------------------------------------
@@ -206,423 +260,597 @@
     }
 
     /* ---------------------------------------------
-     * FEATURE DETAIL MODAL
+     * LOCAL STATE
      * ------------------------------------------- */
 
-    function sfaOrderedGroups(groups, items, groupOf) {
+    function sfaBuildIndex() {
+        var index = {};
         var order = [];
 
-        if (groups && typeof groups === 'object') {
-            Object.keys(groups).forEach(function (key) {
-                order.push(key);
+        (sfaData.modules || []).forEach(function (module) {
+            var subs = module.sub_features || [];
+
+            index[module.key] = {
+                key: module.key,
+                label: module.label || module.key,
+                description: module.description || '',
+                type: 'module',
+                group: module.group || 'lainnya',
+                default: module.default !== false,
+                roles: module.roles || [],
+                children: subs.map(function (sub) { return sub.key; })
+            };
+
+            order.push(module.key);
+
+            subs.forEach(function (sub) {
+                index[sub.key] = {
+                    key: sub.key,
+                    label: sub.label || sub.key,
+                    description: sub.description || '',
+                    type: 'sub',
+                    group: module.group || 'lainnya',
+                    default: sub.default !== false,
+                    roles: sub.roles || [],
+                    children: [],
+                    parent: module.key
+                };
+                order.push(sub.key);
+            });
+        });
+
+        sfaData.index = index;
+        sfaData.order = order;
+    }
+
+    function sfaInitData(response) {
+        var modules = response.modules || [];
+
+        // Fallback for an older, flat payload without modules.
+        if (!modules.length && response.features && response.features.length) {
+            modules = response.features.map(function (feature) {
+                return {
+                    key: feature.key,
+                    label: feature.label || feature.key,
+                    description: feature.description || '',
+                    group: feature.group || 'lainnya',
+                    roles: feature.roles || [],
+                    default: feature.default !== false,
+                    sub_features: []
+                };
             });
         }
 
-        sfaGroupOrder.forEach(function (key) {
-            if (order.indexOf(key) === -1) order.push(key);
-        });
+        sfaData = {
+            school: response.school || {},
+            roles: response.roles || { '*': 'Semua Peran' },
+            groups: response.groups || {},
+            modules: modules,
+            baseline: response.states || {},
+            overrides: response.overrides || {},
+            pending: {},
+            selectedRoles: ['*'],
+            index: {},
+            order: []
+        };
 
-        // Keep only groups that actually own at least one item, in order.
-        return order.filter(function (key) {
-            return items.some(function (item) {
-                return groupOf(item) === key;
+        sfaBuildIndex();
+    }
+
+    function sfaDefaultOf(key) {
+        var info = (sfaData && sfaData.index) ? sfaData.index[key] : null;
+        return info ? info.default !== false : false;
+    }
+
+    function sfaBaseValue(key, role) {
+        var base = (sfaData && sfaData.baseline) ? sfaData.baseline[role] : null;
+        if (base && sfaHas(base, key)) return !!base[key];
+        return sfaDefaultOf(key);
+    }
+
+    function sfaValueFor(key, role) {
+        var pending = (sfaData && sfaData.pending) ? sfaData.pending[role] : null;
+        if (pending && sfaHas(pending, key)) return !!pending[key];
+        return sfaBaseValue(key, role);
+    }
+
+    function sfaIsChanged(key, role) {
+        return sfaValueFor(key, role) !== sfaBaseValue(key, role);
+    }
+
+    function sfaIsExplicit(key, role) {
+        var list = (sfaData && sfaData.overrides) ? sfaData.overrides[role] : null;
+        return !!(list && list.indexOf(key) !== -1);
+    }
+
+    function sfaDisplayRoles() {
+        if (!sfaData) return ['*'];
+
+        var selected = sfaData.selectedRoles || ['*'];
+        if (selected.indexOf('*') !== -1) return ['*'];
+
+        return selected.slice().sort(function (a, b) {
+            return sfaRoleRank(a) - sfaRoleRank(b);
+        });
+    }
+
+    function sfaSetValue(key, role, value) {
+        if (!sfaData) return;
+
+        var scope = role === '*' ? ['*'].concat(sfaApplicableRoles(key)) : [role];
+
+        scope.forEach(function (targetRole) {
+            sfaData.pending[targetRole] = sfaData.pending[targetRole] || {};
+            sfaData.pending[targetRole][key] = value;
+        });
+    }
+
+    /* ---------------------------------------------
+     * PENDING CHANGE BUFFER
+     * ------------------------------------------- */
+
+    function sfaBuildChanges() {
+        if (!sfaData) return [];
+
+        var changes = [];
+        var seen = {};
+
+        function add(key, role, cascade) {
+            var id = role + '|' + key;
+            if (seen[id]) return;
+
+            var from = sfaBaseValue(key, role);
+            var to = sfaValueFor(key, role);
+            if (from === to) return;
+
+            // A sub-feature cannot be switched on while its parent module is off
+            // for that role — the write would not persist, so skip it.
+            var info = sfaData.index[key];
+            if (info && info.type === 'sub' && info.parent && to) {
+                if (sfaValueFor(info.parent, role) === false) return;
+            }
+
+            seen[id] = true;
+            changes.push({
+                feature_key: key,
+                role: role,
+                enabled: to,
+                from: from,
+                to: to,
+                cascade: !!cascade
+            });
+        }
+
+        var pending = sfaData.pending || {};
+
+        Object.keys(pending).forEach(function (role) {
+            Object.keys(pending[role] || {}).forEach(function (key) {
+                if (role === '*') {
+                    add(key, '*', false);
+                    sfaApplicableRoles(key).forEach(function (targetRole) {
+                        add(key, targetRole, false);
+                    });
+                } else {
+                    add(key, role, false);
+                }
             });
         });
-    }
 
-    function sfaDefaultBadge(isOverride) {
-        return '<span class="feature-default-badge badge badge-sm badge-ghost text-[10px] font-semibold"' +
-            (isOverride ? ' hidden' : '') + '>' +
-            'Default' +
-            '</span>';
-    }
+        // Turning a module off also writes its enabled children to false.
+        changes.slice().forEach(function (change) {
+            if (change.enabled) return;
 
-    function sfaDescription(text, sizeClass) {
-        if (!text) return '';
-        return '<p class="' + sizeClass + ' text-gray-500 mt-1 leading-relaxed">' + sfaEscape(text) + '</p>';
-    }
+            var info = sfaData.index[change.feature_key];
+            if (!info || info.type !== 'module') return;
 
-    function sfaGroupShell(groupKey, label, listClass) {
-        return '' +
-            '<div class="feature-group" data-group-key="' + sfaEscape(groupKey) + '">' +
-                '<div class="flex items-center gap-2 mb-3">' +
-                    '<div class="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">' +
-                        '<i class="fa-solid fa-layer-group text-[#2563eb] text-sm"></i>' +
-                    '</div>' +
-                    '<h4 class="font-semibold text-gray-800">' + sfaEscape(label) + '</h4>' +
-                '</div>' +
-                '<div class="' + listClass + ' feature-card-list"></div>' +
-            '</div>';
-    }
+            info.children.forEach(function (childKey) {
+                if (!sfaBaseValue(childKey, change.role)) return;
 
-    /* ---- ROLE TABS + CHIPS ---- */
+                var id = change.role + '|' + childKey;
+                if (seen[id]) return;
 
-    function sfaRoleLabel(key) {
-        return (sfaRoles && sfaRoles[key]) ? sfaRoles[key] : key;
-    }
-
-    function sfaRoleChips(roles) {
-        if (!roles || !roles.length) return '';
-
-        var labels = [];
-        roles.forEach(function (key) {
-            labels.push(sfaRoleLabel(key));
+                seen[id] = true;
+                changes.push({
+                    feature_key: childKey,
+                    role: change.role,
+                    enabled: false,
+                    from: true,
+                    to: false,
+                    cascade: true
+                });
+            });
         });
 
-        if (!labels.length) return '';
+        changes.sort(function (a, b) {
+            var byRole = sfaRoleRank(a.role) - sfaRoleRank(b.role);
+            if (byRole !== 0) return byRole;
+            return sfaData.order.indexOf(a.feature_key) - sfaData.order.indexOf(b.feature_key);
+        });
 
-        return '<span class="role-chip inline-flex items-center rounded-full bg-gray-100 text-gray-500 px-2 py-0.5 text-[10px] font-medium">' +
-            sfaEscape(labels.join(', ')) +
-            '</span>';
+        return changes;
     }
 
-    function sfaRenderRoleTabs(roles, selected) {
-        var $target = $('#role-tabs-school-feature-access');
+    /* ---------------------------------------------
+     * RENDER: ROLE FILTER / TOOLBAR / TABLE
+     * ------------------------------------------- */
+
+    function sfaRenderRoleFilter() {
+        var $target = $('#role-filter-school-feature-access');
         $target.empty();
+        if (!sfaData) return;
 
-        if (!roles || !Object.keys(roles).length) {
-            $target.addClass('hidden');
-            return;
-        }
+        var allActive = (sfaData.selectedRoles || []).indexOf('*') !== -1;
+        var keys = ['*'].concat(sfaAllRoles());
 
-        $target.removeClass('hidden');
-
-        var keys = [];
-        sfaRoleOrder.forEach(function (key) {
-            if (roles[key] !== undefined) keys.push(key);
-        });
-        Object.keys(roles).forEach(function (key) {
-            if (keys.indexOf(key) === -1) keys.push(key);
-        });
-
-        keys.forEach(function (key) {
-            var active = key === selected;
+        keys.forEach(function (role) {
+            var active = role === '*'
+                ? allActive
+                : (allActive || sfaData.selectedRoles.indexOf(role) !== -1);
+            var disabled = role !== '*' && allActive;
 
             $target.append(
-                '<button type="button" role="tab"' +
-                    ' aria-selected="' + (active ? 'true' : 'false') + '"' +
-                    ' class="role-tab h-9 px-4 rounded-full border text-xs font-semibold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ' +
+                '<button type="button" role="checkbox"' +
+                    ' aria-checked="' + (active ? 'true' : 'false') + '"' +
+                    ' class="role-filter-chip h-8 px-3 rounded-full border text-xs font-semibold transition-all ' +
                         (active
                             ? 'bg-[#2563eb] border-[#2563eb] text-white shadow-sm'
-                            : 'bg-white border-gray-200 text-gray-600 hover:border-blue-300 hover:text-[#2563eb]') + '"' +
-                    ' data-role-key="' + sfaEscape(key) + '">' +
-                    sfaEscape(roles[key] || key) +
+                            : 'bg-white border-gray-200 text-gray-600 hover:border-blue-300 hover:text-[#2563eb]') +
+                        (disabled ? ' opacity-50 cursor-not-allowed' : ' cursor-pointer') + '"' +
+                    ' data-role-key="' + sfaEscape(role) + '"' +
+                    (disabled ? ' disabled' : '') + '>' +
+                    sfaEscape(sfaRoleLabel(role)) +
                 '</button>'
             );
         });
     }
 
-    function sfaSetRoleTabsDisabled(disabled) {
-        $('#role-tabs-school-feature-access .role-tab').prop('disabled', !!disabled);
+    function sfaRenderToolbar() {
+        var count = sfaBuildChanges().length;
+
+        $('#pending-changes-count').text(count + ' perubahan tertunda');
+        $('#apply-feature-changes').prop('disabled', count === 0);
+        $('#reset-feature-changes').prop('disabled', count === 0);
     }
 
-    /* ---- MODULE CARDS (module + sub-features) ---- */
+    function sfaOrderedGroups() {
+        if (!sfaData) return [];
 
-    function sfaSubFeatureRow(sub, parentKey) {
-        return '' +
-            '<label class="feature-sub-row flex items-start gap-3 cursor-pointer">' +
-                '<input type="checkbox"' +
-                    ' class="toggle toggle-sm feature-toggle sub-feature-toggle mt-0.5"' +
-                    ' data-feature-key="' + sfaEscape(sub.key) + '"' +
-                    ' data-parent-key="' + sfaEscape(parentKey) + '"' +
-                    (sub.enabled ? ' checked' : '') + ' />' +
-                '<div class="min-w-0">' +
-                    '<div class="flex flex-wrap items-center gap-2">' +
-                        '<span class="text-xs font-medium text-gray-700">' + sfaEscape(sub.label || sub.key) + '</span>' +
-                        sfaDefaultBadge(sub.is_override === true) +
-                        sfaRoleChips(sub.roles) +
-                    '</div>' +
-                    sfaDescription(sub.description, 'text-[11px]') +
-                '</div>' +
-            '</label>';
-    }
+        var order = [];
+        Object.keys(sfaData.groups || {}).forEach(function (key) { order.push(key); });
 
-    function sfaModuleCard(module) {
-        var subs = (module.sub_features && module.sub_features.length) ? module.sub_features : [];
-        var enabledSubs = 0;
-        var subRows = '';
-
-        $.each(subs, function (index, sub) {
-            if (sub.enabled) enabledSubs++;
-            subRows += sfaSubFeatureRow(sub, module.key);
+        sfaGroupOrder.forEach(function (key) {
+            if (order.indexOf(key) === -1) order.push(key);
         });
 
-        var subCount = subs.length
-            ? '<span class="module-sub-count badge badge-sm bg-blue-50 text-blue-600 border border-blue-100 text-[10px] font-semibold">' +
-                    enabledSubs + '/' + subs.length + ' sub-fitur aktif' +
-                '</span>'
+        return order.filter(function (key) {
+            return (sfaData.modules || []).some(function (module) {
+                return (module.group || 'lainnya') === key;
+            });
+        });
+    }
+
+    function sfaStatusHtml(key, roles) {
+        var explicit = roles.some(function (role) { return sfaIsExplicit(key, role); });
+        var changed = roles.some(function (role) { return sfaIsChanged(key, role); });
+
+        var html = '<span class="badge badge-sm text-[10px] font-semibold border ' +
+            (explicit
+                ? 'bg-blue-50 text-blue-600 border-blue-100'
+                : 'bg-gray-100 text-gray-500 border-gray-200') + '">' +
+            (explicit ? 'Eksplisit' : 'Mewarisi') +
+        '</span>';
+
+        if (changed) {
+            html += ' <span class="badge badge-sm text-[10px] font-semibold border bg-amber-50 text-amber-600 border-amber-100">Berubah</span>';
+        }
+
+        return html;
+    }
+
+    function sfaRowHtml(key, roles, isSub) {
+        var info = sfaData.index[key];
+        if (!info) return '';
+
+        var nameClass = isSub ? 'text-gray-700' : 'font-semibold text-gray-800';
+        var description = info.description
+            ? '<p class="text-[11px] text-gray-500 mt-0.5 leading-relaxed">' + sfaEscape(info.description) + '</p>'
             : '';
 
-        var subBlock = subs.length
-            ? '<div class="feature-sub-list pl-4 border-l-2 border-gray-100 space-y-3 mt-4">' + subRows + '</div>'
-            : '';
+        var cells = '';
+        var applicable = sfaApplicableRoles(key);
 
-        return '' +
-            '<div class="feature-module rounded-2xl border border-gray-200 p-4" data-module-key="' + sfaEscape(module.key) + '">' +
-                '<label class="flex items-start gap-3 cursor-pointer">' +
-                    '<input type="checkbox"' +
-                        ' class="toggle feature-toggle module-toggle mt-1"' +
-                        ' data-feature-key="' + sfaEscape(module.key) + '"' +
-                        (module.enabled ? ' checked' : '') + ' />' +
-                    '<div class="min-w-0 flex-1">' +
-                        '<div class="flex flex-wrap items-center gap-2">' +
-                            '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(module.label || module.key) + '</span>' +
-                            sfaDefaultBadge(module.is_override === true) +
-                            sfaRoleChips(module.roles) +
-                            subCount +
-                        '</div>' +
-                        sfaDescription(module.description, 'text-xs') +
-                    '</div>' +
-                '</label>' +
-                subBlock +
-            '</div>';
+        roles.forEach(function (role) {
+            // Only the aggregate column (or roles the feature applies to) is live.
+            if (role !== '*' && applicable.indexOf(role) === -1) {
+                cells += '<td class="text-center px-3 py-2 opacity-50">' +
+                    '<input type="checkbox" class="checkbox checkbox-sm"' +
+                        ' data-feature-key="' + sfaEscape(key) + '"' +
+                        ' data-role="' + sfaEscape(role) + '"' +
+                        ' data-not-applicable="1"' +
+                        ' title="Tidak berlaku untuk peran ini"' +
+                        ' aria-disabled="true" disabled />' +
+                '</td>';
+                return;
+            }
+
+            var disabled = isSub && info.parent && sfaValueFor(info.parent, role) === false;
+            var checked = sfaValueFor(key, role);
+
+            cells += '<td class="text-center px-3 py-2' + (disabled ? ' opacity-50' : '') + '">' +
+                '<input type="checkbox" class="checkbox checkbox-sm checkbox-primary feature-cell"' +
+                    ' data-feature-key="' + sfaEscape(key) + '"' +
+                    ' data-role="' + sfaEscape(role) + '"' +
+                    (checked ? ' checked' : '') +
+                    (disabled ? ' disabled' : '') + ' />' +
+            '</td>';
+        });
+
+        return '<tr class="border-t border-gray-100">' +
+            '<td class="py-2 pr-3 ' + (isSub ? 'pl-8' : 'pl-3') + '">' +
+                '<span class="' + nameClass + '">' + sfaEscape(info.label) + '</span>' +
+                description +
+                (info.roles && info.roles.length
+                    ? ' <span class="inline-flex items-center rounded-full bg-gray-100 text-gray-500 px-2 py-0.5 text-[10px] font-medium">' +
+                        sfaEscape(info.roles.map(sfaRoleLabel).join(', ')) +
+                        '</span>'
+                    : '') +
+            '</td>' +
+            '<td class="px-3 py-2">' +
+                '<span class="badge badge-sm badge-ghost text-[10px] font-semibold">' + (isSub ? 'Sub-fitur' : 'Modul') + '</span>' +
+            '</td>' +
+            cells +
+            '<td class="px-3 py-2">' + sfaStatusHtml(key, roles) + '</td>' +
+        '</tr>';
     }
 
-    function sfaUpdateModuleCount($card) {
-        var $subs = $card.find('.sub-feature-toggle');
-        if (!$subs.length) return;
+    function sfaRenderFeatureTable() {
+        if (!sfaData) return;
 
-        var checked = $subs.filter(':checked').length;
-        $card.find('.module-sub-count').text(checked + '/' + $subs.length + ' sub-fitur aktif');
-    }
+        var roles = sfaDisplayRoles();
+        var $head = $('#feature-table-head-school-feature-access');
+        var $body = $('#feature-table-body-school-feature-access');
 
-    function sfaSyncModuleState(card) {
-        var $card = $(card);
-        var enabled = $card.find('.module-toggle').prop('checked');
-        var $subList = $card.find('.feature-sub-list');
+        var head = '<tr class="text-gray-500 text-xs">' +
+            '<th class="text-left px-3 py-2.5 min-w-60">Fitur</th>' +
+            '<th class="text-left px-3 py-2.5 min-w-20">Tipe</th>';
 
-        if (enabled) {
-            $subList.removeClass('opacity-50 pointer-events-none');
-        } else {
-            $subList.addClass('opacity-50 pointer-events-none');
+        roles.forEach(function (role) {
+            head += '<th class="text-center px-3 py-2.5 min-w-28 whitespace-nowrap">' + sfaEscape(sfaRoleLabel(role)) + '</th>';
+        });
+
+        head += '<th class="text-left px-3 py-2.5 min-w-36">Status</th></tr>';
+        $head.html(head);
+
+        var html = '';
+        var colspan = roles.length + 3;
+
+        sfaOrderedGroups().forEach(function (groupKey) {
+            html += '<tr>' +
+                '<td colspan="' + colspan + '" class="bg-gray-50 px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-gray-500">' +
+                    sfaEscape(sfaData.groups[groupKey] || groupKey) +
+                '</td>' +
+            '</tr>';
+
+            (sfaData.modules || []).forEach(function (module) {
+                if ((module.group || 'lainnya') !== groupKey) return;
+
+                html += sfaRowHtml(module.key, roles, false);
+
+                (module.sub_features || []).forEach(function (sub) {
+                    html += sfaRowHtml(sub.key, roles, true);
+                });
+            });
+        });
+
+        if (!html) {
+            html = '<tr><td colspan="' + colspan + '" class="px-3 py-10 text-center text-sm text-gray-500">' +
+                'Belum ada fitur yang dapat diatur untuk sekolah ini.' +
+            '</td></tr>';
         }
 
-        // Children keep their own stored value; they are only frozen visually
-        // and disabled while the parent module is off.
-        $card.find('.sub-feature-toggle').each(function () {
-            this.disabled = !enabled;
-        });
-
-        sfaUpdateModuleCount($card);
+        $body.html(html);
     }
 
-    function sfaRenderModules(response, modules) {
-        var $target = $('#feature-groups-school-feature-access');
-        var groups = response.groups || {};
-        var ordered = sfaOrderedGroups(groups, modules, function (module) {
-            return module.group;
-        });
-
-        if (!ordered.length) ordered = ['lainnya'];
-
-        ordered.forEach(function (groupKey) {
-            var groupModules = modules.filter(function (module) {
-                return module.group === groupKey;
-            });
-
-            if (!groupModules.length) return;
-
-            var $group = $(sfaGroupShell(groupKey, groups[groupKey] || groupKey, 'grid grid-cols-1 gap-3'));
-            var $list = $group.find('.feature-card-list');
-
-            groupModules.forEach(function (module) {
-                var $card = $(sfaModuleCard(module));
-                $list.append($card);
-                sfaSyncModuleState($card);
-            });
-
-            $target.append($group);
-        });
+    function sfaRenderAll() {
+        sfaRenderRoleFilter();
+        sfaRenderFeatureTable();
+        sfaRenderToolbar();
     }
 
-    /* ---- FLAT FALLBACK (legacy payload without modules) ---- */
+    /* ---------------------------------------------
+     * OPEN SCHOOL
+     * ------------------------------------------- */
 
-    function sfaRenderFlatFeatures(response) {
-        var $target = $('#feature-groups-school-feature-access');
-        var groups = response.groups || {};
-        var features = (response.features && response.features.length) ? response.features : [];
-
-        if (!features.length) {
-            $target.append(
-                '<div class="py-10 text-center text-sm text-gray-500">' +
-                    'Belum ada fitur yang dapat diatur untuk sekolah ini.' +
-                '</div>'
-            );
-            return;
-        }
-
-        sfaOrderedGroups(groups, features, function (feature) {
-            return feature.group;
-        }).forEach(function (groupKey) {
-            var groupFeatures = features.filter(function (feature) {
-                return feature.group === groupKey;
-            });
-
-            var $group = $(sfaGroupShell(groupKey, groups[groupKey] || groupKey, 'grid grid-cols-1 md:grid-cols-2 gap-3'));
-            var $list = $group.find('.feature-card-list');
-
-            groupFeatures.forEach(function (feature) {
-                $list.append(
-                    '<label class="flex items-start gap-3 p-4 rounded-2xl border border-gray-200 hover:border-blue-300 transition cursor-pointer">' +
-                        '<input type="checkbox"' +
-                            ' class="toggle feature-toggle mt-1"' +
-                            ' data-feature-key="' + sfaEscape(feature.key) + '"' +
-                            (feature.enabled ? ' checked' : '') + ' />' +
-                        '<div class="min-w-0">' +
-                            '<div class="flex flex-wrap items-center gap-2">' +
-                                '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(feature.label || feature.key) + '</span>' +
-                                sfaDefaultBadge(feature.is_override === true) +
-                            '</div>' +
-                            sfaDescription(feature.description, 'text-xs') +
-                        '</div>' +
-                    '</label>'
-                );
-            });
-
-            $target.append($group);
-        });
-    }
-
-    function sfaRenderFeatureCards(response) {
-        var $target = $('#feature-groups-school-feature-access');
-        $target.empty();
-
-        var modules = response.modules;
-
-        if (Object.prototype.toString.call(modules) === '[object Array]' && modules.length) {
-            sfaRenderModules(response, modules);
-            return;
-        }
-
-        sfaRenderFlatFeatures(response);
-    }
-
-    function sfaRenderSchoolHeader(response) {
-        var school = response.school || {};
-        var nama = school.nama_sekolah || sfaDecode(sfaCurrentSchoolName);
-        var npsn = school.npsn ? 'NPSN: ' + school.npsn : 'Atur fitur yang dapat diakses oleh sekolah ini.';
-
-        $('#school-feature-access-modal-school-name').text(nama || 'Akses Fitur Sekolah');
-        $('#school-feature-access-modal-school-npsn').text(npsn);
-    }
-
-    function sfaLoadSchoolFeatures(schoolId, role, isInitial) {
+    function sfaOpenSchool(schoolId, schoolName) {
         var base = sfaBaseUrl();
         if (!base || !schoolId) return;
 
         sfaCurrentSchoolId = schoolId;
-        sfaIsLoadingRole = true;
+        sfaCurrentSchoolName = schoolName || '';
+        sfaData = null;
+        sfaPendingApplyChanges = [];
 
         var $loading = $('#loading-feature-access-detail');
         var $error = $('#error-feature-access-detail');
-        var $target = $('#feature-groups-school-feature-access');
-        var $button = $('#save-school-feature-access');
+
+        $('#school-feature-access-modal-school-name').text(sfaDecode(schoolName) || 'Akses Fitur Sekolah');
+        $('#school-feature-access-modal-school-npsn').text('Atur fitur yang dapat diakses oleh sekolah ini.');
+        $('#role-filter-school-feature-access').empty();
+        $('#feature-table-head-school-feature-access').empty();
+        $('#feature-table-body-school-feature-access').empty();
+        $('#pending-changes-count').text('0 perubahan tertunda');
+        $('#apply-feature-changes').prop('disabled', true);
+        $('#reset-feature-changes').prop('disabled', true);
 
         $error.addClass('hidden');
-        sfaSetRoleTabsDisabled(true);
+        $loading.removeClass('hidden');
 
-        if (isInitial) {
-            $target.empty();
-            $loading.removeClass('hidden');
-        } else {
-            $loading.addClass('hidden');
-            $target.html(
-                '<div class="py-10 flex items-center justify-center gap-2 text-sm text-gray-500">' +
-                    '<span class="w-5 h-5 rounded-full border-2 border-blue-200 border-t-[#4189e0] animate-spin"></span>' +
-                    'Memuat fitur peran...' +
-                '</div>'
-            );
+        var modal = document.getElementById('school-feature-access-modal');
+        if (modal && typeof modal.showModal === 'function') {
+            modal.showModal();
         }
 
-        $button.prop('disabled', true);
-
         $.ajax({
-            url: base + '/' + encodeURIComponent(schoolId) + '?role=' + encodeURIComponent(role || '*'),
+            url: base + '/' + encodeURIComponent(schoolId),
             method: 'GET',
             success: function (response) {
-                sfaIsLoadingRole = false;
                 $loading.addClass('hidden');
 
-                sfaRoles = response.roles || sfaRoles;
-                sfaSelectedRole = response.selected_role || role || '*';
+                sfaInitData(response);
 
-                sfaRenderSchoolHeader(response);
-                sfaRenderRoleTabs(sfaRoles, sfaSelectedRole);
-                sfaRenderFeatureCards(response);
+                var school = response.school || {};
+                if (school.nama_sekolah) {
+                    $('#school-feature-access-modal-school-name').text(school.nama_sekolah);
+                }
+                if (school.npsn) {
+                    $('#school-feature-access-modal-school-npsn').text('NPSN: ' + school.npsn);
+                }
 
-                sfaSetRoleTabsDisabled(false);
-                $button.prop('disabled', false);
+                sfaRenderAll();
             },
             error: function (xhr, status, error) {
-                sfaIsLoadingRole = false;
                 $loading.addClass('hidden');
                 $error.removeClass('hidden');
-                $target.empty();
-                sfaSetRoleTabsDisabled(false);
-                $button.prop('disabled', false);
                 console.error('Gagal memuat fitur sekolah:', status, error);
             }
         });
     }
 
-    function sfaOpenSchool(schoolId, schoolName) {
-        if (!sfaBaseUrl() || !schoolId) return;
+    /* ---------------------------------------------
+     * APPLY FLOW
+     * ------------------------------------------- */
 
-        sfaCurrentSchoolId = schoolId;
-        sfaCurrentSchoolName = schoolName || '';
-        sfaSelectedRole = '*';
+    function sfaBoolText(value) {
+        return value
+            ? '<span class="text-emerald-600 font-semibold text-xs">Aktif</span>'
+            : '<span class="text-gray-400 font-semibold text-xs">Nonaktif</span>';
+    }
 
-        var modal = document.getElementById('school-feature-access-modal');
+    function sfaRenderChangeRows($tbody, changes) {
+        var html = '';
 
-        $('#school-feature-access-modal-school-name').text(sfaDecode(schoolName) || 'Akses Fitur Sekolah');
-        $('#school-feature-access-modal-school-npsn').text('Atur fitur yang dapat diakses oleh sekolah ini.');
-        $('#role-tabs-school-feature-access').empty();
+        changes.forEach(function (change) {
+            var info = (sfaData && sfaData.index) ? sfaData.index[change.feature_key] : null;
+            var label = info ? info.label : change.feature_key;
 
+            html += '<tr class="border-t border-gray-100">' +
+                '<td class="px-3 py-2 text-gray-700">' +
+                    sfaEscape(label) +
+                    (change.cascade ? ' <span class="text-[10px] text-gray-400">(cascade)</span>' : '') +
+                '</td>' +
+                '<td class="px-3 py-2 text-gray-600">' + sfaEscape(sfaRoleLabel(change.role)) + '</td>' +
+                '<td class="px-3 py-2 text-center">' + sfaBoolText(!!change.from) + '</td>' +
+                '<td class="px-3 py-2 text-center">' + sfaBoolText(!!change.to) + '</td>' +
+            '</tr>';
+        });
+
+        if (!html) {
+            html = '<tr><td colspan="4" class="px-3 py-6 text-center text-sm text-gray-500">Tidak ada perubahan.</td></tr>';
+        }
+
+        $tbody.html(html);
+    }
+
+    function sfaOpenApplyModal() {
+        var changes = sfaBuildChanges();
+        if (!changes.length) return;
+
+        sfaPendingApplyChanges = changes;
+
+        $('#apply-changes-count').text(changes.length);
+        sfaRenderChangeRows($('#apply-changes-table'), changes);
+
+        var modal = document.getElementById('school-feature-apply-modal');
         if (modal && typeof modal.showModal === 'function') {
             modal.showModal();
         }
-
-        sfaLoadSchoolFeatures(schoolId, '*', true);
     }
 
-    /* ---------------------------------------------
-     * SAVE
-     * ------------------------------------------- */
+    function sfaMergeApplied(applied) {
+        if (!sfaData) return;
 
-    function sfaSaveSchoolFeatures() {
-        var base = sfaBaseUrl();
-        if (!base || !sfaCurrentSchoolId) return;
-        if (sfaIsSaving) return;
+        applied.forEach(function (item) {
+            var role = item.role;
+            var key = item.feature_key;
+            if (!role || !key) return;
 
-        var features = {};
+            sfaData.baseline[role] = sfaData.baseline[role] || {};
+            sfaData.baseline[role][key] = !!item.enabled;
 
-        $('#feature-groups-school-feature-access').find('.feature-toggle').each(function () {
-            features[this.dataset.featureKey] = this.checked;
+            sfaData.overrides[role] = sfaData.overrides[role] || [];
+            if (sfaData.overrides[role].indexOf(key) === -1) {
+                sfaData.overrides[role].push(key);
+            }
         });
+    }
 
-        if (!Object.keys(features).length) {
-            sfaNotify('error', 'Tidak ada fitur yang dapat disimpan.');
+    function sfaReloadSchoolState(done) {
+        var base = sfaBaseUrl();
+        if (!base || !sfaCurrentSchoolId || !sfaData) {
+            done(false);
             return;
         }
 
-        sfaIsSaving = true;
+        var selected = sfaData.selectedRoles ? sfaData.selectedRoles.slice() : ['*'];
 
-        var $button = $('#save-school-feature-access');
-        $button.prop('disabled', true);
-        sfaSetRoleTabsDisabled(true);
+        $.ajax({
+            url: base + '/' + encodeURIComponent(sfaCurrentSchoolId),
+            method: 'GET',
+            success: function (response) {
+                sfaInitData(response);
+                sfaData.selectedRoles = selected.length ? selected : ['*'];
 
-        fetch(base + '/' + encodeURIComponent(sfaCurrentSchoolId), {
+                var school = response.school || {};
+                if (school.nama_sekolah) {
+                    $('#school-feature-access-modal-school-name').text(school.nama_sekolah);
+                }
+                if (school.npsn) {
+                    $('#school-feature-access-modal-school-npsn').text('NPSN: ' + school.npsn);
+                }
+
+                done(true);
+            },
+            error: function (xhr, status, error) {
+                console.error('Gagal menyegarkan pengaturan fitur sekolah:', status, error);
+                done(false);
+            }
+        });
+    }
+
+    function sfaConfirmApply() {
+        var base = sfaBaseUrl();
+        if (!base || !sfaData || !sfaData.school || !sfaData.school.id) return;
+        if (!sfaPendingApplyChanges.length) return;
+
+        var sent = sfaPendingApplyChanges.slice();
+
+        var payload = {
+            changes: sent.map(function (change) {
+                return {
+                    feature_key: change.feature_key,
+                    role: change.role,
+                    enabled: change.enabled
+                };
+            }),
+            _token: sfaCsrfToken()
+        };
+
+        var $confirm = $('#apply-changes-confirm');
+        var $cancel = $('#apply-changes-cancel');
+
+        $confirm.prop('disabled', true);
+        $cancel.prop('disabled', true);
+        $('#apply-feature-changes').prop('disabled', true);
+        $('#reset-feature-changes').prop('disabled', true);
+
+        fetch(base + '/' + encodeURIComponent(sfaData.school.id), {
             method: 'PUT',
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json',
                 'X-CSRF-TOKEN': sfaCsrfToken()
             },
-            body: JSON.stringify({
-                role: sfaSelectedRole || '*',
-                features: features,
-                _token: sfaCsrfToken()
-            })
+            body: JSON.stringify(payload)
         })
             .then(function (response) {
                 return response.json().catch(function () {
@@ -632,31 +860,77 @@
                 });
             })
             .then(function (result) {
-                sfaIsSaving = false;
-                $button.prop('disabled', false);
-                sfaSetRoleTabsDisabled(false);
+                $confirm.prop('disabled', false);
+                $cancel.prop('disabled', false);
 
                 if (result.ok && result.body && result.body.status === 'success') {
-                    var modal = document.getElementById('school-feature-access-modal');
-                    if (modal) modal.close();
+                    var applied = (result.body.applied && result.body.applied.length)
+                        ? result.body.applied
+                        : sent;
 
-                    sfaNotify('success', result.body.message);
-                    sfaPaginateSchools(sfaCurrentPage, $('#search_school').val());
+                    var sentByKey = {};
+                    sent.forEach(function (change) {
+                        sentByKey[change.role + '|' + change.feature_key] = change;
+                    });
+
+                    var display = applied.map(function (item) {
+                        var sentChange = sentByKey[item.role + '|' + item.feature_key];
+                        var hasFrom = sfaHas(item, 'from') && item.from !== null && item.from !== undefined;
+
+                        return {
+                            feature_key: item.feature_key,
+                            role: item.role,
+                            enabled: !!item.enabled,
+                            from: hasFrom ? !!item.from : (sentChange ? sentChange.from : !item.enabled),
+                            to: !!item.enabled,
+                            cascade: sentChange ? sentChange.cascade : false
+                        };
+                    });
+
+                    sfaData.pending = {};
+                    sfaPendingApplyChanges = [];
+
+                    var applyModal = document.getElementById('school-feature-apply-modal');
+                    if (applyModal) applyModal.close();
+
+                    // Refresh baseline/overrides once from the server so the table
+                    // reflects cascades and applicability authoritatively.
+                    sfaReloadSchoolState(function (reloaded) {
+                        if (!reloaded) {
+                            // Fallback: merge what the server said it applied.
+                            sfaMergeApplied(applied);
+                        }
+
+                        sfaRenderAll();
+
+                        $('#result-changes-count').text(display.length);
+                        sfaRenderChangeRows($('#result-changes-table'), display);
+
+                        var resultModal = document.getElementById('school-feature-result-modal');
+                        if (resultModal && typeof resultModal.showModal === 'function') {
+                            resultModal.showModal();
+                        }
+
+                        sfaPaginateSchools(sfaCurrentPage, $('#search_school').val());
+                    });
+
                     return;
                 }
 
                 var message = (result.body && result.body.message)
                     ? result.body.message
-                    : 'Gagal menyimpan pengaturan fitur.';
+                    : 'Gagal menyimpan perubahan akses fitur.';
 
+                sfaRenderToolbar();
                 sfaNotify('error', message);
             })
             .catch(function (error) {
-                sfaIsSaving = false;
-                $button.prop('disabled', false);
-                sfaSetRoleTabsDisabled(false);
-                console.error('Gagal menyimpan pengaturan fitur:', error);
-                sfaNotify('error', 'Terjadi kesalahan saat menyimpan pengaturan fitur.');
+                $confirm.prop('disabled', false);
+                $cancel.prop('disabled', false);
+                $('#apply-feature-changes').prop('disabled', false);
+                $('#reset-feature-changes').prop('disabled', false);
+                console.error('Gagal menyimpan perubahan akses fitur:', error);
+                sfaNotify('error', 'Terjadi kesalahan saat menyimpan perubahan akses fitur.');
             });
     }
 
@@ -680,27 +954,6 @@
         });
     });
 
-    $(document).on('change', '#feature-groups-school-feature-access .module-toggle', function () {
-        sfaSyncModuleState($(this).closest('.feature-module'));
-    });
-
-    $(document).on('change', '#feature-groups-school-feature-access .sub-feature-toggle', function () {
-        sfaUpdateModuleCount($(this).closest('.feature-module'));
-    });
-
-    $(document).on('click', '#role-tabs-school-feature-access .role-tab', function (event) {
-        event.preventDefault();
-
-        if (sfaIsSaving || sfaIsLoadingRole) return;
-
-        var role = this.getAttribute('data-role-key');
-        if (!role || role === sfaSelectedRole || !sfaCurrentSchoolId) return;
-
-        sfaSelectedRole = role;
-        sfaSetRoleTabsDisabled(true);
-        sfaLoadSchoolFeatures(sfaCurrentSchoolId, role, false);
-    });
-
     $(document).on('click', '.btn-open-school-feature-access', function (event) {
         event.preventDefault();
 
@@ -710,9 +963,94 @@
         );
     });
 
-    $(document).on('click', '#save-school-feature-access', function (event) {
+    $(document).on('click', '.role-filter-chip', function (event) {
         event.preventDefault();
-        sfaSaveSchoolFeatures();
+        if (!sfaData) return;
+
+        var role = this.getAttribute('data-role-key');
+        if (!role) return;
+
+        // In "Semua Peran" mode every individual chip is disabled on purpose.
+        if (sfaData.selectedRoles.indexOf('*') !== -1) return;
+
+        if (role === '*') {
+            sfaData.selectedRoles = ['*'];
+        } else {
+            var index = sfaData.selectedRoles.indexOf(role);
+
+            if (index === -1) {
+                sfaData.selectedRoles.push(role);
+            } else if (sfaData.selectedRoles.length > 1) {
+                sfaData.selectedRoles.splice(index, 1);
+            } else {
+                return; // at least one role must stay selected
+            }
+        }
+
+        sfaRenderAll();
+    });
+
+    $(document).on('click', '#role-filter-select-all', function (event) {
+        event.preventDefault();
+        if (!sfaData) return;
+
+        var roles = sfaAllRoles();
+        sfaData.selectedRoles = roles.length ? roles : ['*'];
+        sfaRenderAll();
+    });
+
+    $(document).on('click', '#role-filter-clear', function (event) {
+        event.preventDefault();
+        if (!sfaData) return;
+
+        sfaData.selectedRoles = ['*'];
+        sfaRenderAll();
+    });
+
+    $(document).on('change', '#feature-table-school-feature-access .feature-cell', function () {
+        if (!sfaData) return;
+
+        var key = this.getAttribute('data-feature-key');
+        var role = this.getAttribute('data-role');
+        if (!key || !role) return;
+
+        sfaSetValue(key, role, this.checked);
+
+        sfaRenderFeatureTable();
+        sfaRenderToolbar();
+    });
+
+    $(document).on('click', '#reset-feature-changes', function (event) {
+        event.preventDefault();
+        if (!sfaData) return;
+
+        sfaData.pending = {};
+        sfaPendingApplyChanges = [];
+        sfaRenderAll();
+    });
+
+    $(document).on('click', '#apply-feature-changes', function (event) {
+        event.preventDefault();
+        sfaOpenApplyModal();
+    });
+
+    $(document).on('click', '#apply-changes-cancel', function (event) {
+        event.preventDefault();
+
+        var modal = document.getElementById('school-feature-apply-modal');
+        if (modal) modal.close();
+    });
+
+    $(document).on('click', '#apply-changes-confirm', function (event) {
+        event.preventDefault();
+        sfaConfirmApply();
+    });
+
+    $(document).on('click', '#result-close', function (event) {
+        event.preventDefault();
+
+        var modal = document.getElementById('school-feature-result-modal');
+        if (modal) modal.close();
     });
 
     // Expose the entry points for inline callers / debugging.

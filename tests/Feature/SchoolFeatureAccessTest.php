@@ -506,7 +506,7 @@ class SchoolFeatureAccessTest extends TestCase
         $this->assertFalse($books['is_override']);
     }
 
-    public function test_show_filters_modules_for_selected_role(): void
+    public function test_show_returns_states_for_every_scope_without_filtering_modules(): void
     {
         $this->withoutMiddleware([CheckSchoolContract::class]);
 
@@ -524,24 +524,27 @@ class SchoolFeatureAccessTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('selected_role', 'siswa')
-            ->assertJsonCount(8, 'modules');
+            ->assertJsonCount(16, 'modules')
+            ->assertJsonCount(9, 'states')
+            ->assertJsonCount(9, 'overrides')
+            ->assertJsonPath('states.siswa.library', false)
+            ->assertJsonPath('states.guru.library', true);
+
+        $this->assertTrue($response->json('states')['*']['library']);
 
         $modules = collect($response->json('modules'))->keyBy('key');
 
-        $this->assertTrue($modules->has('library'));
-        $this->assertTrue($modules->has('tka_tryout'));
-        $this->assertTrue($modules->has('assessment'));
-        $this->assertFalse($modules->has('proctor'));
-        $this->assertFalse($modules->has('academic_management'));
+        // Full catalog is returned regardless of the selected role.
+        $this->assertTrue($modules->has('proctor'));
+        $this->assertTrue($modules->has('academic_management'));
 
+        // Legacy selected-scope fields still reflect ?role=siswa.
         $this->assertFalse($modules['library']['enabled']);
         $this->assertTrue($modules['library']['is_override']);
 
-        $assessmentSubs = collect($modules['assessment']['sub_features'])->pluck('key')->all();
-
-        $this->assertContains('assessment.exam', $assessmentSubs);
-        $this->assertContains('assessment.projects', $assessmentSubs);
-        $this->assertNotContains('assessment.management', $assessmentSubs);
+        $this->assertSame(['library'], $response->json('overrides')['siswa']);
+        $this->assertSame([], $response->json('overrides')['guru']);
+        $this->assertSame([], $response->json('overrides')['*']);
     }
 
     public function test_update_writes_role_scope_and_cascades_only_that_role(): void
@@ -609,5 +612,359 @@ class SchoolFeatureAccessTest extends TestCase
             ->assertJsonValidationErrors('role');
 
         $this->assertSame(0, SchoolFeatureAccess::count());
+    }
+
+    public function test_update_accepts_multiple_role_changes_in_one_request(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $this->setFeature($school, 'library', true, 'wakil_kepala_sekolah');
+        $this->setFeature($school, 'library', true, 'yayasan');
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => false],
+                ['feature_key' => 'library', 'role' => 'siswa', 'enabled' => true],
+            ]]
+        );
+
+        $response->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('count', 6);
+
+        $applied = collect($response->json('applied'))->keyBy(fn (array $item) => $item['feature_key'].'|'.$item['role']);
+
+        $this->assertCount(6, $applied);
+        $this->assertFalse($applied['library|guru']['enabled']);
+        $this->assertTrue($applied['library|siswa']['enabled']);
+        $this->assertFalse($applied['library.books|guru']['enabled']);
+        $this->assertFalse($applied->has('library.books|siswa'), 'Cascade must stay inside the guru scope.');
+
+        // Untouched scopes keep their rows.
+        $this->assertTrue(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->where('role', 'wakil_kepala_sekolah')
+                ->value('enabled')
+        );
+        $this->assertTrue(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->where('role', 'yayasan')
+                ->value('enabled')
+        );
+    }
+
+    public function test_update_star_scope_targets_only_feature_roles(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => '*', 'enabled' => false],
+            ]]
+        );
+
+        // library applies to siswa/guru, so 3 module scopes + 4 children x 3.
+        $response->assertOk()->assertJsonPath('count', 15);
+
+        $applied = collect($response->json('applied'));
+
+        $this->assertSame(
+            ['*', 'guru', 'siswa'],
+            $applied->where('feature_key', 'library')->pluck('role')->sort()->values()->all()
+        );
+        $this->assertSame(
+            [],
+            $applied->where('feature_key', 'library')->whereIn('role', ['yayasan', 'orang_tua', 'kepala_sekolah'])->values()->all()
+        );
+
+        $moduleRows = SchoolFeatureAccess::where('school_partner_id', $school->id)
+            ->where('feature_key', 'library')
+            ->get();
+
+        $this->assertSame(['*', 'guru', 'siswa'], $moduleRows->pluck('role')->sort()->values()->all());
+        $this->assertSame([], $moduleRows->where('enabled', true)->pluck('role')->values()->all());
+
+        $this->assertSame(
+            0,
+            SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->whereIn('role', ['yayasan', 'orang_tua', 'kepala_sekolah'])
+                ->count()
+        );
+    }
+
+    public function test_update_module_off_skips_children_already_false(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        foreach (['library.books', 'library.lks', 'library.ppt', 'library.videos'] as $subKey) {
+            $this->setFeature($school, $subKey, false, 'guru');
+        }
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => false],
+            ]]
+        );
+
+        $response->assertOk()->assertJsonPath('count', 1);
+
+        $applied = collect($response->json('applied'));
+
+        $this->assertCount(1, $applied);
+        $this->assertSame('library', $applied[0]['feature_key']);
+        $this->assertTrue($applied[0]['from']);
+        $this->assertFalse($applied[0]['enabled']);
+    }
+
+    public function test_update_module_off_cascades_only_children_previously_on(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        foreach (['library.books', 'library.lks', 'library.ppt'] as $subKey) {
+            $this->setFeature($school, $subKey, false, 'guru');
+        }
+
+        $this->setFeature($school, 'library.videos', true, 'guru');
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => false],
+            ]]
+        );
+
+        $response->assertOk()->assertJsonPath('count', 2);
+
+        $applied = collect($response->json('applied'))->keyBy(fn (array $item) => $item['feature_key'].'|'.$item['role']);
+
+        $this->assertCount(2, $applied);
+        $this->assertTrue($applied->has('library|guru'));
+        $this->assertTrue($applied->has('library.videos|guru'));
+        $this->assertFalse($applied->has('library.books|guru'));
+
+        $this->assertTrue($applied['library.videos|guru']['from']);
+        $this->assertFalse($applied['library.videos|guru']['enabled']);
+    }
+
+    public function test_update_cascade_appears_in_applied_and_stays_in_scope(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => false],
+                ['feature_key' => 'library.videos', 'role' => 'siswa', 'enabled' => true],
+            ]]
+        );
+
+        $response->assertOk()->assertJsonPath('count', 6);
+
+        $applied = collect($response->json('applied'))->keyBy(fn (array $item) => $item['feature_key'].'|'.$item['role']);
+
+        $this->assertTrue($applied->has('library.books|guru'));
+        $this->assertFalse($applied['library.videos|guru']['enabled']);
+        $this->assertTrue($applied['library.videos|siswa']['enabled']);
+
+        $this->assertTrue(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library.videos')
+                ->where('role', 'siswa')
+                ->value('enabled')
+        );
+        $this->assertNull(
+            SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->where('role', 'siswa')
+                ->first()
+        );
+    }
+
+    public function test_update_skips_unknown_feature_keys(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'not_a_feature', 'role' => 'guru', 'enabled' => false],
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => true],
+            ]]
+        )->assertOk()->assertJsonPath('count', 1);
+
+        $this->assertNull(
+            SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'not_a_feature')
+                ->first()
+        );
+        $this->assertTrue(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->where('role', 'guru')
+                ->value('enabled')
+        );
+    }
+
+    public function test_update_rejects_invalid_role_in_changes(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'not_a_role', 'enabled' => false],
+            ]]
+        )->assertUnprocessable()->assertJsonValidationErrors('changes.0.role');
+
+        $this->assertSame(0, SchoolFeatureAccess::count());
+    }
+
+    public function test_applied_entries_include_from_and_count_matches(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $response = $this->actingAs($admin)->putJson(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['changes' => [
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => false],
+            ]]
+        );
+
+        $response->assertOk();
+
+        $applied = $response->json('applied');
+
+        $this->assertSame($response->json('count'), count($applied));
+        $this->assertCount(5, $applied);
+
+        foreach ($applied as $entry) {
+            $this->assertArrayHasKey('from', $entry);
+            $this->assertIsBool($entry['from']);
+        }
+    }
+
+    public function test_update_ignores_explicit_role_outside_feature_roles(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $url = route('lms.officeManagement.schoolFeatureAccess.update', [
+            'role' => 'administrator',
+            'schoolId' => $school->id,
+        ]);
+
+        // yayasan is a known role but library does not apply to it.
+        $this->actingAs($admin)->putJson($url, [
+            'changes' => [
+                ['feature_key' => 'library', 'role' => 'yayasan', 'enabled' => false],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('count', 0)
+            ->assertJsonPath('applied', []);
+
+        $this->assertSame(0, SchoolFeatureAccess::where('school_partner_id', $school->id)->count());
+
+        // The applicable guru change still applies in the same payload shape.
+        $this->actingAs($admin)->putJson($url, [
+            'changes' => [
+                ['feature_key' => 'library', 'role' => 'yayasan', 'enabled' => false],
+                ['feature_key' => 'library', 'role' => 'guru', 'enabled' => true],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('applied.0.feature_key', 'library')
+            ->assertJsonPath('applied.0.role', 'guru');
+
+        $this->assertSame(
+            0,
+            SchoolFeatureAccess::where('school_partner_id', $school->id)->where('role', 'yayasan')->count()
+        );
+        $this->assertTrue(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library')
+                ->where('role', 'guru')
+                ->value('enabled')
+        );
+    }
+
+    public function test_legacy_update_payload_still_works(): void
+    {
+        $this->withoutMiddleware([CheckSchoolContract::class]);
+
+        $school = $this->makeSchool();
+        $admin = $this->makeUser('administrator');
+
+        $this->actingAs($admin)->put(
+            route('lms.officeManagement.schoolFeatureAccess.update', [
+                'role' => 'administrator',
+                'schoolId' => $school->id,
+            ]),
+            ['role' => 'guru', 'features' => ['library' => false]]
+        )->assertOk()
+            ->assertJsonPath('count', 5)
+            ->assertJsonCount(5, 'applied');
+
+        $this->assertFalse(
+            (bool) SchoolFeatureAccess::where('school_partner_id', $school->id)
+                ->where('feature_key', 'library.videos')
+                ->where('role', 'guru')
+                ->value('enabled')
+        );
     }
 }

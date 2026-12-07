@@ -200,20 +200,54 @@ class SchoolFeatureService
      */
     public function matrixFor(?int $schoolId, ?string $role = null): array
     {
-        $schoolId = (int) $schoolId;
-        $rows = [];
+        return $this->matrixFromRows($this->rowsFor($schoolId), $role);
+    }
 
-        if ($schoolId > 0) {
-            $records = SchoolFeatureAccess::query()
-                ->where('school_partner_id', $schoolId)
-                ->get(['feature_key', 'role', 'enabled']);
+    /**
+     * Effective matrices for every scope: '*' plus each configured role.
+     *
+     * @return array<string, array<string, bool>>
+     */
+    public function matricesFor(?int $schoolId): array
+    {
+        $rows = $this->rowsFor($schoolId);
 
-            foreach ($records as $record) {
-                $rows[$record->feature_key.'|'.$record->role] = (bool) $record->enabled;
-            }
+        $scopes = array_merge(
+            [SchoolFeatureAccess::ALL_ROLES],
+            array_keys($this->roles())
+        );
+
+        $matrices = [];
+
+        foreach ($scopes as $scope) {
+            $matrices[$scope] = $this->matrixFromRows($rows, $scope);
         }
 
-        return $this->matrixFromRows($rows, $role);
+        return $matrices;
+    }
+
+    /**
+     * Raw rows for a school keyed "feature_key|role".
+     */
+    private function rowsFor(?int $schoolId): array
+    {
+        $schoolId = (int) $schoolId;
+
+        if ($schoolId <= 0) {
+            return [];
+        }
+
+        $rows = [];
+
+        $records = SchoolFeatureAccess::query()
+            ->where('school_partner_id', $schoolId)
+            ->get(['feature_key', 'role', 'enabled']);
+
+        foreach ($records as $record) {
+            $rows[$record->feature_key.'|'.$record->role] = (bool) $record->enabled;
+        }
+
+        return $rows;
     }
 
     /**
