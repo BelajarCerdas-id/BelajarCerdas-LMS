@@ -5,11 +5,14 @@ namespace App\Http\Controllers\Administrator;
 use App\Http\Controllers\Controller;
 use App\Models\SchoolFeatureAccess;
 use App\Models\SchoolPartner;
+use App\Services\SchoolFeature\SchoolFeatureService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 class SchoolFeatureAccessController extends Controller
 {
+    public function __construct(private readonly SchoolFeatureService $features) {}
+
     /**
      * EnsureRoleAccess also lets "admin sekolah" into office-management, so the
      * console is restricted to real site admins here.
@@ -46,21 +49,47 @@ class SchoolFeatureAccessController extends Controller
                         ->orWhere('npsn', 'like', "%{$search}%");
                 });
             })
-            ->withCount(['SchoolFeatureAccess as enabled_count' => fn ($q) => $q->where('enabled', true)])
             ->orderBy('nama_sekolah')
             ->paginate(10);
 
-        $totalCount = count((array) config('school-features.features', []));
+        $definitions = $this->features->definitions();
+        $modules = array_filter($definitions, fn (array $definition) => $definition['parent'] === null);
 
-        return response()->json([
-            'data' => collect($paginator->items())->map(fn (SchoolPartner $school) => [
+        // One query for the whole page, then compute effective module state in memory.
+        $schoolIds = collect($paginator->items())->pluck('id')->all();
+
+        $rowsBySchool = SchoolFeatureAccess::query()
+            ->whereIn('school_partner_id', $schoolIds)
+            ->get(['school_partner_id', 'feature_key', 'enabled'])
+            ->groupBy('school_partner_id');
+
+        $data = collect($paginator->items())->map(function (SchoolPartner $school) use ($modules, $rowsBySchool) {
+            $rows = $rowsBySchool->get($school->id, collect())->pluck('enabled', 'feature_key')->all();
+
+            $enabledCount = 0;
+
+            foreach ($modules as $key => $definition) {
+                $enabled = array_key_exists($key, $rows)
+                    ? (bool) $rows[$key]
+                    : (bool) $definition['default'];
+
+                if ($enabled) {
+                    $enabledCount++;
+                }
+            }
+
+            return [
                 'id' => $school->id,
                 'nama_sekolah' => $school->nama_sekolah,
                 'npsn' => $school->npsn,
                 'jenjang_sekolah' => $school->jenjang_sekolah,
-                'enabled_count' => (int) $school->enabled_count,
-                'total_count' => $totalCount,
-            ])->values()->all(),
+                'enabled_count' => $enabledCount,
+                'total_count' => count($modules),
+            ];
+        })->values()->all();
+
+        return response()->json([
+            'data' => $data,
             'links' => (string) $paginator->links(),
             'current_page' => $paginator->currentPage(),
             'per_page' => $paginator->perPage(),
@@ -79,23 +108,74 @@ class SchoolFeatureAccessController extends Controller
             ->get()
             ->keyBy('feature_key');
 
-        $default = (bool) config('school-features.default', true);
+        $definitions = $this->features->definitions();
+        $matrix = $this->features->matrixFor($school->id);
 
-        $features = [];
+        $modules = [];
 
-        foreach ((array) config('school-features.features', []) as $key => $feature) {
-            $row = $rows->get($key);
-            $featureDefault = (bool) ($feature['default'] ?? $default);
+        foreach ($definitions as $key => $definition) {
+            if ($definition['parent'] !== null) {
+                continue;
+            }
 
-            $features[] = [
+            $modules[$key] = [
                 'key' => $key,
-                'label' => $feature['label'] ?? $key,
-                'description' => $feature['description'] ?? '',
-                'group' => $feature['group'] ?? 'lainnya',
-                'default' => $featureDefault,
-                'enabled' => $row ? (bool) $row->enabled : $featureDefault,
-                'is_override' => $row !== null,
+                'label' => $definition['label'],
+                'description' => $definition['description'],
+                'group' => $definition['group'],
+                'default' => $definition['default'],
+                'enabled' => (bool) ($matrix[$key] ?? $definition['default']),
+                'is_override' => $rows->has($key),
+                'parent_enabled' => true,
+                'sub_features' => [],
             ];
+        }
+
+        foreach ($definitions as $key => $definition) {
+            if ($definition['parent'] === null) {
+                continue;
+            }
+
+            $parent = $definition['parent'];
+
+            $modules[$parent]['sub_features'][] = [
+                'key' => $key,
+                'label' => $definition['label'],
+                'description' => $definition['description'],
+                'default' => $definition['default'],
+                'enabled' => (bool) ($matrix[$key] ?? false),
+                'is_override' => $rows->has($key),
+                'parent_enabled' => (bool) ($modules[$parent]['enabled'] ?? false),
+            ];
+        }
+
+        $modules = array_values($modules);
+
+        // Flat, effective view for backward compatibility.
+        $flat = [];
+
+        foreach ($modules as $module) {
+            $flat[] = [
+                'key' => $module['key'],
+                'label' => $module['label'],
+                'description' => $module['description'],
+                'group' => $module['group'],
+                'default' => $module['default'],
+                'enabled' => $module['enabled'],
+                'is_override' => $module['is_override'],
+            ];
+
+            foreach ($module['sub_features'] as $sub) {
+                $flat[] = [
+                    'key' => $sub['key'],
+                    'label' => $sub['label'],
+                    'description' => $sub['description'],
+                    'group' => $module['group'],
+                    'default' => $sub['default'],
+                    'enabled' => $sub['enabled'],
+                    'is_override' => $sub['is_override'],
+                ];
+            }
         }
 
         return response()->json([
@@ -105,7 +185,8 @@ class SchoolFeatureAccessController extends Controller
                 'npsn' => $school->npsn,
             ],
             'groups' => config('school-features.groups'),
-            'features' => $features,
+            'modules' => $modules,
+            'features' => $flat,
         ]);
     }
 
@@ -119,10 +200,10 @@ class SchoolFeatureAccessController extends Controller
             'features' => 'required|array',
         ]);
 
-        $known = (array) config('school-features.features', []);
+        $definitions = $this->features->definitions();
 
         foreach ($data['features'] as $key => $value) {
-            if (! array_key_exists($key, $known)) {
+            if (! isset($definitions[$key])) {
                 continue;
             }
 
@@ -136,6 +217,31 @@ class SchoolFeatureAccessController extends Controller
                     'updated_by' => Auth::id(),
                 ]
             );
+        }
+
+        // A disabled module forces every child row off, so stale child rows
+        // cannot silently re-enable it later. Runs after the writes above.
+        foreach ($data['features'] as $key => $value) {
+            if (! isset($definitions[$key]) || $definitions[$key]['parent'] !== null || (bool) $value) {
+                continue;
+            }
+
+            foreach ($definitions as $subKey => $definition) {
+                if ($definition['parent'] !== $key) {
+                    continue;
+                }
+
+                SchoolFeatureAccess::updateOrCreate(
+                    [
+                        'school_partner_id' => $school->id,
+                        'feature_key' => $subKey,
+                    ],
+                    [
+                        'enabled' => false,
+                        'updated_by' => Auth::id(),
+                    ]
+                );
+            }
         }
 
         return response()->json([

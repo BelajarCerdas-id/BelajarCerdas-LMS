@@ -140,7 +140,7 @@
             <!-- MODAL AKSES FITUR -->
             <dialog id="school-feature-access-modal" class="modal">
 
-                <div class="modal-box bg-white w-11/12 max-w-3xl p-0 rounded-3xl overflow-hidden h-auto max-h-[92vh] flex flex-col">
+                <div class="modal-box bg-white w-11/12 max-w-4xl p-0 rounded-3xl overflow-hidden h-auto max-h-[92vh] flex flex-col">
 
                     <!-- HEADER -->
                     <div class="shrink-0 bg-linear-to-r from-[#1d4ed8] via-[#2563eb] to-[#3b82f6] px-5 md:px-8 py-6 md:py-7 relative overflow-hidden">
@@ -200,6 +200,11 @@
                         </div>
 
                         <!-- GRUP FITUR (dirender oleh JS) -->
+                        <p class="text-xs text-gray-400 mb-5 leading-relaxed">
+                            Matikan modul utama untuk menutup seluruh sub-fitur di dalamnya.
+                            Sub-fitur tetap menyimpan pilihannya dan bisa diaktifkan kembali.
+                        </p>
+
                         <div id="feature-groups-school-feature-access" class="space-y-7"></div>
 
                         <input type="hidden" name="_token" value="{{ csrf_token() }}">

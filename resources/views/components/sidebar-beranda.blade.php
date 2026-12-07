@@ -70,6 +70,7 @@
                 @feature('tka_tryout')
                 <li class="list-menu-sidebar-dekstop-student">
                     @php $isTryoutActive = request()->routeIs('lms.student.tka-tryout-period.view'); @endphp
+                    @feature('tka_tryout.exam')
                     <a href="{{ route('lms.student.tka-tryout-period.view', [
                             'role'       => Auth::user()->role,
                             'schoolName' => Auth::user()->StudentProfile->SchoolPartner->nama_sekolah,
@@ -80,6 +81,7 @@
                         <i class="fa-solid fa-stopwatch {{ $isTryoutActive ? 'text-[#0071BC]' : 'text-white/60' }}"></i>
                         <span>Tryout TKA</span>
                     </a>
+                    @endfeature
                 </li>
                 @endfeature
 
@@ -93,11 +95,11 @@
                                 request()->routeIs('student.library') ||
                                 request()->routeIs('student.library.ppt') ||
                                 request()->routeIs('student.library.lks') ||
-                                request()->routeIs('student.library.video') ||
-                                request()->routeIs('student.tka-subject-list.view');
+                                request()->routeIs('student.library.video');
                         @endphp
 
                         <!-- MAIN MENU -->
+                        @feature('library.books')
                         <a href="{{ route('student.library') }}"
                         class="flex items-center justify-between px-3.5 py-2.5 text-[15px] font-medium rounded-xl transition cursor-pointer
                         {{ $isLibraryActive
@@ -112,46 +114,58 @@
                             <i class="fa-solid fa-chevron-down text-xs
                                 {{ $isLibraryActive ? 'rotate-180' : '' }}"></i>
                         </a>
+                        @endfeature
 
                         <!-- DROPDOWN -->
                         <div class="{{ $isLibraryActive
                                 ? 'ml-4 mt-1 flex flex-col gap-0.5 border-l-2 border-white/25 pl-3'
                                 : 'hidden ml-4 mt-1 flex flex-col gap-0.5 border-l-2 border-white/25 pl-3' }}">
 
+                            @feature('library.ppt')
                             <a href="{{ route('student.library.ppt') }}"
                             class="{{ request()->routeIs('student.library.ppt')
                                     ? 'px-3 py-2 text-sm rounded-lg bg-white text-[#0071BC] font-semibold'
                                     : 'px-3 py-2 text-sm rounded-lg text-white/80 hover:bg-white/10 hover:text-white' }}">
                                 Power Point
                             </a>
+                            @endfeature
 
+                            @feature('library.lks')
                             <a href="{{ route('student.library.lks') }}"
                             class="{{ request()->routeIs('student.library.lks')
                                     ? 'px-3 py-2 text-sm rounded-lg bg-white text-[#0071BC] font-semibold'
                                     : 'px-3 py-2 text-sm rounded-lg text-white/80 hover:bg-white/10 hover:text-white' }}">
                                 LKPD
                             </a>
+                            @endfeature
 
+                            @feature('library.videos')
                             <a href="{{ route('student.library.video') }}"
                             class="{{ request()->routeIs('student.library.video')
                                     ? 'px-3 py-2 text-sm rounded-lg bg-white text-[#0071BC] font-semibold'
                                     : 'px-3 py-2 text-sm rounded-lg text-white/80 hover:bg-white/10 hover:text-white' }}">
                                 Video
                             </a>
-
-                            @feature('tka_tryout')
-                            <a href="{{ route('student.tka-subject-list.view', [
-                                    'role' => Auth::user()->role,
-                                ]) }}"
-                            class="{{ request()->routeIs('student.tka-subject-list.view')
-                                    ? 'px-3 py-2 text-sm rounded-lg bg-white text-[#0071BC] font-semibold'
-                                    : 'px-3 py-2 text-sm rounded-lg text-white/80 hover:bg-white/10 hover:text-white' }}">
-                                Simulasi Soal TKA
-                            </a>
                             @endfeature
                         </div>
                     </div>
                 </li>
+                @endfeature
+
+                @feature('tka_tryout')
+                @feature('tka_tryout.simulation')
+                <li class="list-menu-sidebar-dekstop-student">
+                    @php $isSimulationActive = request()->routeIs('student.tka-subject-list.view'); @endphp
+                    <a href="{{ route('student.tka-subject-list.view', [
+                            'role' => Auth::user()->role,
+                        ]) }}"
+                        class="flex items-center gap-3 px-3.5 py-2.5 text-[15px] font-medium rounded-xl transition
+                        {{ $isSimulationActive ? 'bg-white text-[#0071BC] font-semibold shadow-sm' : 'text-white/85 hover:bg-white/10 hover:text-white' }}">
+                        <i class="fa-solid fa-file-pen {{ $isSimulationActive ? 'text-[#0071BC]' : 'text-white/60' }}"></i>
+                        <span>Simulasi Soal TKA</span>
+                    </a>
+                </li>
+                @endfeature
                 @endfeature
             </ul>
         </div>
@@ -402,6 +416,7 @@
 
                     @feature('tka_tryout')
                     <li class="list-menu-sidebar-mobile-student">
+                        @feature('tka_tryout.exam')
                         <a href="{{ route('lms.student.tka-tryout-period.view', [
                             'role'       => Auth::user()->role,
                             'schoolName' => Auth::user()->StudentProfile->SchoolPartner->nama_sekolah,
@@ -411,6 +426,7 @@
                             <i class="fa-solid fa-stopwatch"></i>
                             <span>Tryout TKA</span>
                         </a>
+                        @endfeature
                     </li>
                     @endfeature
 
@@ -422,14 +438,14 @@
                             request()->routeIs('teacher.library') ||
                             request()->routeIs('teacher.library.ppt') ||
                             request()->routeIs('teacher.library.lks') ||
-                            request()->routeIs('teacher.library.video') ||
-                            request()->routeIs('student.tka-subject-list.view');
+                            request()->routeIs('teacher.library.video');
                     @endphp
 
                     <li class="list-menu-sidebar-mobile-student">
                         <div class="flex flex-col">
 
                             <!-- MAIN MENU LIBRARY -->
+                            @feature('library.books')
                             <a href="{{ route('student.library') }}"
                             class="flex items-center justify-between gap-3 px-4 py-3 text-md hover:bg-gray-200 transition">
 
@@ -440,46 +456,56 @@
 
                                 <i class="fa-solid fa-chevron-down text-xs {{ $isLibraryActive ? 'rotate-180' : '' }}"></i>
                             </a>
+                            @endfeature
 
                             <!-- DROPDOWN LIBRARY -->
                             <div class="{{ $isLibraryActive
                                     ? 'ml-7 mt-1 flex flex-col gap-1'
                                     : 'hidden ml-7 mt-1 flex flex-col gap-1' }}">
 
+                                @feature('library.ppt')
                                 <a href="{{ route('teacher.library.ppt') }}"
                                 class="{{ request()->routeIs('teacher.library.ppt')
                                         ? 'px-3 py-2 text-sm rounded-md bg-[#0071BC] text-white'
                                         : 'px-3 py-2 text-sm rounded-md hover:bg-gray-200' }}">
                                     Power Point
                                 </a>
+                                @endfeature
 
+                                @feature('library.lks')
                                 <a href="{{ route('teacher.library.lks') }}"
                                 class="{{ request()->routeIs('teacher.library.lks')
                                         ? 'px-3 py-2 text-sm rounded-md bg-[#0071BC] text-white'
                                         : 'px-3 py-2 text-sm rounded-md hover:bg-gray-200' }}">
                                     LKPD
                                 </a>
+                                @endfeature
 
+                                @feature('library.videos')
                                 <a href="{{ route('teacher.library.video') }}"
                                 class="{{ request()->routeIs('teacher.library.video')
                                         ? 'px-3 py-2 text-sm rounded-md bg-[#0071BC] text-white'
                                         : 'px-3 py-2 text-sm rounded-md hover:bg-gray-200' }}">
                                     Video
                                 </a>
-
-                                @feature('tka_tryout')
-                                <a href="{{ route('student.tka-subject-list.view', [
-                                    'role' => Auth::user()->role
-                                ]) }}"
-                                class="{{ request()->routeIs('student.tka-subject-list.view')
-                                        ? 'px-3 py-2 text-sm rounded-md bg-[#0071BC] text-white'
-                                        : 'px-3 py-2 text-sm rounded-md hover:bg-gray-200' }}">
-                                    Simulasi Soal TKA
-                                </a>
                                 @endfeature
                             </div>
                         </div>
                     </li>
+                    @endfeature
+
+                    @feature('tka_tryout')
+                    @feature('tka_tryout.simulation')
+                    <li class="list-menu-sidebar-mobile-student">
+                        <a href="{{ route('student.tka-subject-list.view', [
+                            'role' => Auth::user()->role
+                        ]) }}"
+                        class="flex items-center gap-3 px-4 py-3 text-md transition {{ request()->routeIs('student.tka-subject-list.view') ? 'bg-[#0071BC] text-white' : 'hover:bg-gray-200' }}">
+                            <i class="fa-solid fa-file-pen"></i>
+                            <span>Simulasi Soal TKA</span>
+                        </a>
+                    </li>
+                    @endfeature
                     @endfeature
                 </ul>
 
@@ -1466,6 +1492,7 @@
                             {{-- ================================================== --}}
                             <div class="flex flex-col py-2 mt-1">
 
+                                @feature('academic_documents.analisis')
                                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.analisis', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1476,6 +1503,7 @@
                                     Analisis CP hingga ATP
 
                                 </a>
+                                @endfeature
 
                             </div>
 
@@ -1485,6 +1513,7 @@
                             {{-- ================================================== --}}
                             <div class="flex flex-col py-2 mt-1">
 
+                                @feature('academic_documents.prota_prosem')
                                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.prota-prosem', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1495,6 +1524,7 @@
                                     PROTA & PROSEM
 
                                 </a>
+                                @endfeature
 
                             </div>
 
@@ -1504,6 +1534,7 @@
                             {{-- ================================================== --}}
                             <div class="flex flex-col py-2 mt-1">
 
+                                @feature('academic_documents.rppm')
                                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.rppm', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1514,6 +1545,7 @@
                                     RPP & RPPM
 
                                 </a>
+                                @endfeature
 
                             </div>
 
@@ -1523,6 +1555,7 @@
                             {{-- ================================================== --}}
                             <div class="flex flex-col py-2 mt-1">
 
+                                @feature('academic_documents.refleksi')
                                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.refleksiGuru', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1533,6 +1566,7 @@
                                     Refleksi Guru
 
                                 </a>
+                                @endfeature
 
                             </div>
 
@@ -1563,6 +1597,7 @@
                                 </div>
 
                                 <div class="list-content-dropdown pl-4">
+                                    @feature('assessment.management')
                                     <a href="{{ route('lms.teacherAssessmentManagement.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1570,6 +1605,8 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Assessment Mangement
                                     </a>
+                                    @endfeature
+                                    @feature('assessment.grading')
                                     <a href="{{ route('lms.assessmentGradingManagement.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1577,6 +1614,7 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Assessment Belum Dinilai
                                     </a>
+                                    @endfeature
                                 </div>
                             </div>
                             @endfeature
@@ -1617,6 +1655,7 @@
                                 </div>
 
                                 <div class="list-content-dropdown pl-4">
+                                    @feature('assessment.question_bank')
                                     <a href="{{ route('lms.teacherQuestionBankManagement.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1624,6 +1663,8 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Question Bank Management
                                     </a>
+                                    @endfeature
+                                    @feature('assessment.question_bank')
                                     <a href="{{ route('lms.teacherQuestionBankForRelease.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1631,6 +1672,7 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Question Bank For Release
                                     </a>
+                                    @endfeature
                                 </div>
                             </div>
                             @endfeature
@@ -1655,6 +1697,7 @@
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col">
                                 @feature('attendance')
+                                @feature('attendance.subject')
                                 <a href="{{ route('lms.teacherClassListSubjectAttendance.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1662,6 +1705,7 @@
                                     ]) }}" class="link-href block py-2 text-[12px]">
                                     Presensi Mata Pelajaran
                                 </a>
+                                @endfeature
                                 @endfeature
 
                                 <a href="{{ route('lms.teacherDailyAgenda.view', [
@@ -1673,6 +1717,7 @@
                                 </a>
 
                                 @feature('gradebook')
+                                @feature('gradebook.class_list')
                                 <a href="{{ route('lms.teacherClassList.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1680,7 +1725,9 @@
                                     ]) }}" class="link-href block py-2 text-[12px]">
                                     Buku Nilai
                                 </a>
+                                @endfeature
 
+                                @feature('gradebook.ledger')
                                 <a href="{{ route('lms.teacherClassListGradeLedger.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1688,7 +1735,9 @@
                                     ]) }}" class="link-href block py-2 text-[12px]">
                                     Leger Nilai
                                 </a>
+                                @endfeature
 
+                                @feature('gradebook.transcript')
                                 <a href="{{ route('lms.teacherClassListAcademicTranscript.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -1696,6 +1745,7 @@
                                     ]) }}" class="link-href block py-2 text-[12px]">
                                     Transkrip Nilai
                                 </a>
+                                @endfeature
                                 @endfeature
                             </div>
                         </div>
@@ -1716,9 +1766,11 @@
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col py-2 mt-1">
                                 @feature('polling')
+                                @feature('polling.teacher')
                                 <a href="{{ route('lms.teacherPolling.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah, 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Polling
                                 </a>
+                                @endfeature
                                 @endfeature
                             </div>
                         </div>
@@ -2004,6 +2056,7 @@
 
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('academic_documents.analisis')
                                     <a href="{{ route('lms.schoolAdmin.registrasiGuru.analisis', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2012,9 +2065,11 @@
 
                                         Analisis CP hingga ATP
                                     </a>
+                                    @endfeature
                                 </div>
 
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('academic_documents.prota_prosem')
                                     <a href="{{ route('lms.schoolAdmin.registrasiGuru.prota-prosem', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2023,9 +2078,11 @@
 
                                         PROTA & PROSEM
                                     </a>
+                                    @endfeature
                                 </div>
 
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('academic_documents.rppm')
                                     <a href="{{ route('lms.schoolAdmin.registrasiGuru.rppm', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2034,9 +2091,11 @@
 
                                         RPP & RPPM
                                     </a>
+                                    @endfeature
                                 </div>
 
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('academic_documents.refleksi')
                                     <a href="{{ route('lms.schoolAdmin.registrasiGuru.refleksiGuru', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2045,6 +2104,7 @@
 
                                         Refleksi Guru
                                     </a>
+                                    @endfeature
                                 </div>
                             </div>
                         </div>
@@ -2070,6 +2130,7 @@
                                     </div>
 
                                     <div class="list-content-dropdown pl-4">
+                                        @feature('assessment.management')
                                         <a href="{{ route('lms.teacherAssessmentManagement.view', [
                                                 'role' => Auth::user()->role,
                                                 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2077,6 +2138,8 @@
                                             ]) }}" class="link-href block py-2 text-[12px]">
                                             Assessment Mangement
                                         </a>
+                                        @endfeature
+                                        @feature('assessment.grading')
                                         <a href="{{ route('lms.assessmentGradingManagement.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2084,6 +2147,7 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Assessment Belum Dinilai
                                     </a>
+                                        @endfeature
                                 </div>
                                 </div>
                                 @endfeature
@@ -2124,6 +2188,7 @@
                                     </div>
 
                                     <div class="list-content-dropdown pl-4">
+                                        @feature('assessment.question_bank')
                                         <a href="{{ route('lms.teacherQuestionBankManagement.view', [
                                                 'role' => Auth::user()->role,
                                                 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah',
@@ -2131,6 +2196,8 @@
                                             ]) }}" class="link-href block py-2 text-[12px]">
                                             Question Bank Management
                                         </a>
+                                        @endfeature
+                                        @feature('assessment.question_bank')
                                         <a href="{{ route('lms.teacherQuestionBankForRelease.view', [
                                                 'role' => Auth::user()->role,
                                                 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah',
@@ -2138,6 +2205,7 @@
                                             ]) }}" class="link-href block py-2 text-[12px]">
                                             Question Bank For Release
                                         </a>
+                                        @endfeature
                                     </div>
                                 </div>
                                 @endfeature
@@ -2162,6 +2230,7 @@
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col">
                                     @feature('attendance')
+                                    @feature('attendance.subject')
                                     <a href="{{ route('lms.teacherClassListSubjectAttendance.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2169,6 +2238,7 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Presensi Mata Pelajaran
                                     </a>
+                                    @endfeature
                                     @endfeature
 
                                     <a href="{{ route('lms.teacherDailyAgenda.view', [
@@ -2180,6 +2250,7 @@
                                     </a>
 
                                     @feature('gradebook')
+                                    @feature('gradebook.class_list')
                                     <a href="{{ route('lms.teacherClassList.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2187,7 +2258,9 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Buku Nilai
                                     </a>
+                                    @endfeature
 
+                                    @feature('gradebook.ledger')
                                     <a href="{{ route('lms.teacherClassListGradeLedger.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2195,6 +2268,8 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Leger Nilai
                                     </a>
+                                    @endfeature
+                                    @feature('gradebook.transcript')
                                     <a href="{{ route('lms.teacherClassListAcademicTranscript.view', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2202,6 +2277,7 @@
                                         ]) }}" class="link-href block py-2 text-[12px]">
                                         Transkrip Nilai
                                     </a>
+                                    @endfeature
                                     @endfeature
                                 </div>
                             </div>
@@ -2222,9 +2298,11 @@
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
                                     @feature('polling')
+                                    @feature('polling.teacher')
                                     <a href="{{ route('lms.teacherPolling.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah', 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id ?? 1]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Polling
                                     </a>
+                                    @endfeature
                                     @endfeature
                                 </div>
                             </div>
@@ -2337,6 +2415,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.analisis')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.analisis', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2347,6 +2426,7 @@
                     Analisis CP hingga ATP
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2356,6 +2436,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.prota_prosem')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.prota-prosem', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2366,6 +2447,7 @@
                     PROTA & PROSEM
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2375,6 +2457,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.rppm')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.rppm', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2385,6 +2468,7 @@
                      RPP ^ RPPM
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2394,6 +2478,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.refleksi')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.refleksiGuru', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2404,6 +2489,7 @@
                     Refleksi Guru
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2827,12 +2913,14 @@
                 <li class="list-item">
                     <div class="content-menu flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-[#FFFFFF26] transition">
                         <i class="fa-solid fa-house text-[15px] w-5 text-center"></i>
+                        @feature('headmaster.dashboard')
                         <a href="{{ route('lms.headmaster.dashboard.view', [
                             'role' => Auth::user()->role,
                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
                             'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id
                         ]) }}" class="link-href text-[14px]">
                             Beranda</a>
+                        @endfeature
                 </li>
 
                             @feature('proctor')
@@ -2850,6 +2938,7 @@
 
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col py-2 mt-1">
+                                @feature('headmaster.dashboard')
                                 <a href="{{ route('lms.headmaster.academic.report', [
                                     'role' => Auth::user()->role,
                                     'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2857,6 +2946,8 @@
                                 ]) }}"  class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Laporan Akademik
                                 </a>
+                                @endfeature
+                                @feature('headmaster.dashboard')
                                 <a href="{{ route('lms.headmaster.teacher.activity', [
                                     'role' => Auth::user()->role,
                                     'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2864,7 +2955,9 @@
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Aktivitas Guru
                                 </a>
+                                @endfeature
                                 @if (Auth::user()->role == 'Kepala Sekolah')
+                                    @feature('headmaster.daily_agenda')
                                     <a href="{{ route('lms.headmaster.teacherDailyAgernda.monitoring', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2872,6 +2965,7 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Agenda Harian Guru
                                     </a>
+                                    @endfeature
                                 @endif
                             </div>
                         </div>
@@ -2915,6 +3009,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.analisis')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.analisis', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2925,6 +3020,7 @@
                     Analisis CP hingga ATP
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2934,6 +3030,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.prota_prosem')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.prota-prosem', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2944,6 +3041,7 @@
                     PROTA & PROSEM
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2953,6 +3051,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.rppm')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.rppm', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2963,6 +3062,7 @@
                     RPP & RPPM
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -2972,6 +3072,7 @@
             {{-- ================================================== --}}
             <div class="flex flex-col py-2 mt-1">
 
+                @feature('academic_documents.refleksi')
                 <a href="{{ route('lms.schoolAdmin.registrasiGuru.refleksiGuru', [
                         'role' => Auth::user()->role,
                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -2982,6 +3083,7 @@
                     Refleksi Guru
 
                 </a>
+                @endfeature
 
             </div>
 
@@ -3005,18 +3107,24 @@
 
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('headmaster.calendar')
                                     <a href="{{ route('lms.headmaster.calendar.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah', 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id ?? 1]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Kalender Akademik
                                     </a>
+                                    @endfeature
                                     
+                                    @feature('headmaster.schedule')
                                     <a href="{{ route('lms.headmaster.schedule.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah', 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id ?? 1]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Jadwal Pelajaran
                                     </a>
+                                    @endfeature
 
                                     {{-- TAMBAHAN MENU POLLING DI DESKTOP --}}
+                                    @feature('polling.headmaster')
                                     <a href="{{ route('kepsek.polling.index') }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Manajemen Polling
                                     </a>
+                                    @endfeature
                                 </div>
                             </div>
                             
@@ -3273,12 +3381,14 @@
                     <li class="list-item">
                         <div class="content-menu flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-[#FFFFFF26] transition">
                             <i class="fa-solid fa-house text-[15px] w-5 text-center"></i>
+                            @feature('headmaster.dashboard')
                             <a href="{{ route('lms.headmaster.dashboard.view', [
                                     'role' => Auth::user()->role,
                                     'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
                                     'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id
                                 ]) }}" class="link-href text-[14px]">
                                 Beranda</a>
+                            @endfeature
                     </li>
 
                                 @feature('proctor')
@@ -3296,6 +3406,7 @@
 
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('headmaster.dashboard')
                                     <a href="{{ route('lms.headmaster.academic.report', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -3303,6 +3414,8 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Laporan Akademik
                                     </a>
+                                    @endfeature
+                                    @feature('headmaster.dashboard')
                                     <a href="{{ route('lms.headmaster.teacher.activity', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -3310,7 +3423,9 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Aktivitas Guru
                                     </a>
+                                    @endfeature
                                     @if (Auth::user()->role == 'Kepala Sekolah')
+                                        @feature('headmaster.daily_agenda')
                                         <a href="{{ route('lms.headmaster.teacherDailyAgernda.monitoring', [
                                             'role' => Auth::user()->role,
                                             'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -3318,6 +3433,7 @@
                                         ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                             Agenda Harian Guru
                                         </a>
+                                        @endfeature
                                     @endif
                                 </div>
                             </div>
@@ -3337,18 +3453,24 @@
 
                                 <div class="content-dropdown pl-6 pr-3.5 w-full">
                                     <div class="flex flex-col py-2 mt-1">
+                                        @feature('headmaster.calendar')
                                         <a href="{{ route('lms.headmaster.calendar.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah', 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id ?? 1]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                             Kalender Akademik
                                         </a>
+                                        @endfeature
                                         
+                                        @feature('headmaster.schedule')
                                         <a href="{{ route('lms.headmaster.schedule.view', ['role' => Auth::user()->role, 'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah ?? 'sekolah', 'schoolId' => Auth::user()->SchoolStaffProfile->SchoolPartner->id ?? 1]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                             Jadwal Pelajaran
                                         </a>
+                                        @endfeature
 
                                         {{-- TAMBAHAN MENU POLLING DI MOBILE --}}
+                                        @feature('polling.headmaster')
                                         <a href="{{ route('kepsek.polling.index') }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                             Manajemen Polling
                                         </a>
+                                        @endfeature
                                     </div>
                                 </div>
                                 
@@ -3424,6 +3546,7 @@
 
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col py-2 mt-1">
+                                @feature('reflection.management')
                                 <a href="{{ route('lms.student-vice-principal.reflection-management.view', [
                                     'role' => Auth::user()->role,
                                     'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -3431,6 +3554,7 @@
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Refleksi Harian
                                 </a>
+                                @endfeature
                             </div>
                         </div>
                     </div>
@@ -3712,6 +3836,7 @@
 
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('reflection.management')
                                     <a href="{{ route('lms.student-vice-principal.reflection-management.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->SchoolStaffProfile->SchoolPartner->nama_sekolah,
@@ -3719,6 +3844,7 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Refleksi Harian
                                     </a>
+                                    @endfeature
                                 </div>
                             </div>
                         </div>
@@ -3778,6 +3904,7 @@
                 <li class="list-item">
                     <div class="content-menu flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-[#FFFFFF26] transition">
                         <i class="fa-solid fa-house text-[15px] w-5 text-center"></i>
+                        @feature('parent.dashboard')
                         <a href="{{ route('lms.parent.dashboard.view', [
                                 'role' => Auth::user()->role,
                                 'schoolName' => Auth::user()->ParentProfile->SchoolPartner->nama_sekolah,
@@ -3786,6 +3913,7 @@
                             ]) }}" class="link-href text-[14px]">
                             Beranda
                         </a>
+                        @endfeature
                     </div>
                 </li>
 
@@ -3800,18 +3928,23 @@
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col py-2 mt-1">
                                 @feature('parent')
+                                @feature('parent.grades')
                                 <a href="{{ route('ortu.laporan-nilai', [
                                     'studentId' => $studentId
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Laporan Nilai
                                 </a>
+                                @endfeature
+                                @feature('parent.attendance')
                                 <a href="{{ route('ortu.kehadiran', [
                                     'studentId' => $studentId
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Kehadiran & Presensi
                                 </a>
                                 @endfeature
+                                @endfeature
                                 @feature('tka_tryout')
+                                @feature('tka_tryout.parent_monitoring')
                                 <a href="{{ route('lms.parent.tka-tryout-monitoring.view', [
                                     'role' => Auth::user()->role,
                                     'schoolName' => Auth::user()->ParentProfile->SchoolPartner->nama_sekolah,
@@ -3820,6 +3953,7 @@
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Hasil Tryout TKA
                                 </a>
+                                @endfeature
                                 @endfeature
                             </div>
                         </div>
@@ -3836,6 +3970,7 @@
 
                         <div class="content-dropdown pl-6 pr-3.5 w-full">
                             <div class="flex flex-col py-2 mt-1">
+                                @feature('parent.academic')
                                 @feature('parent')
                                 <a href="{{ route('ortu.jadwal-pelajaran', [
                                     'studentId' => $studentId
@@ -3847,6 +3982,7 @@
                                 ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                     Kalender Akademik
                                 </a>
+                                @endfeature
                                 @endfeature
                             </div>
                         </div>
@@ -4108,6 +4244,7 @@
                     <li class="list-item">
                         <div class="content-menu flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-[#FFFFFF26] transition">
                             <i class="fa-solid fa-house text-[15px] w-5 text-center"></i>
+                            @feature('parent.dashboard')
                             <a href="{{ route('lms.parent.dashboard.view', [
                                 'role' => Auth::user()->role,
                                 'schoolName' => Auth::user()->ParentProfile->SchoolPartner->nama_sekolah,
@@ -4116,6 +4253,7 @@
                             ]) }}" class="link-href text-[14px]">
                                 Beranda
                             </a>
+                            @endfeature
                         </div>
                     </li>
 
@@ -4130,18 +4268,23 @@
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
                                     @feature('parent')
+                                    @feature('parent.grades')
                                     <a href="{{ route('ortu.laporan-nilai', [
                                         'studentId' => $studentId
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Laporan Nilai
                                     </a>
+                                    @endfeature
+                                    @feature('parent.attendance')
                                     <a href="{{ route('ortu.kehadiran', [
                                         'studentId' => $studentId
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Kehadiran & Presensi
                                     </a>
                                     @endfeature
+                                    @endfeature
                                     @feature('tka_tryout')
+                                    @feature('tka_tryout.parent_monitoring')
                                     <a href="{{ route('lms.parent.tka-tryout-monitoring.view', [
                                         'role' => Auth::user()->role,
                                         'schoolName' => Auth::user()->ParentProfile->SchoolPartner->nama_sekolah,
@@ -4150,6 +4293,7 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Hasil Tryout TKA
                                     </a>
+                                    @endfeature
                                     @endfeature
                                 </div>
                             </div>
@@ -4166,6 +4310,7 @@
 
                             <div class="content-dropdown pl-6 pr-3.5 w-full">
                                 <div class="flex flex-col py-2 mt-1">
+                                    @feature('parent.academic')
                                     @feature('parent')
                                     <a href="{{ route('ortu.jadwal-pelajaran', [
                                         'studentId' => $studentId
@@ -4177,6 +4322,7 @@
                                     ]) }}" class="link-href block py-2 text-[13px] hover:text-gray-300 cursor-pointer">
                                         Kalender Akademik
                                     </a>
+                                    @endfeature
                                     @endfeature
                                 </div>
                             </div>

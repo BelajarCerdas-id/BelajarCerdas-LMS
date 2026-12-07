@@ -194,7 +194,7 @@
      * FEATURE DETAIL MODAL
      * ------------------------------------------- */
 
-    function sfaFeatureGroups(groups, features) {
+    function sfaOrderedGroups(groups, items, groupOf) {
         var order = [];
 
         if (groups && typeof groups === 'object') {
@@ -207,20 +207,162 @@
             if (order.indexOf(key) === -1) order.push(key);
         });
 
-        // Keep only groups that actually own at least one feature, in order.
+        // Keep only groups that actually own at least one item, in order.
         return order.filter(function (key) {
-            return features.some(function (feature) {
-                return feature.group === key;
+            return items.some(function (item) {
+                return groupOf(item) === key;
             });
         });
     }
 
-    function sfaRenderFeatureCards(response) {
-        var $target = $('#feature-groups-school-feature-access');
-        $target.empty();
+    function sfaDefaultBadge(isOverride) {
+        return '<span class="feature-default-badge badge badge-sm badge-ghost text-[10px] font-semibold"' +
+            (isOverride ? ' hidden' : '') + '>' +
+            'Default' +
+            '</span>';
+    }
 
+    function sfaDescription(text, sizeClass) {
+        if (!text) return '';
+        return '<p class="' + sizeClass + ' text-gray-500 mt-1 leading-relaxed">' + sfaEscape(text) + '</p>';
+    }
+
+    function sfaGroupShell(groupKey, label, listClass) {
+        return '' +
+            '<div class="feature-group" data-group-key="' + sfaEscape(groupKey) + '">' +
+                '<div class="flex items-center gap-2 mb-3">' +
+                    '<div class="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">' +
+                        '<i class="fa-solid fa-layer-group text-[#2563eb] text-sm"></i>' +
+                    '</div>' +
+                    '<h4 class="font-semibold text-gray-800">' + sfaEscape(label) + '</h4>' +
+                '</div>' +
+                '<div class="' + listClass + ' feature-card-list"></div>' +
+            '</div>';
+    }
+
+    /* ---- MODULE CARDS (module + sub-features) ---- */
+
+    function sfaSubFeatureRow(sub, parentKey) {
+        return '' +
+            '<label class="feature-sub-row flex items-start gap-3 cursor-pointer">' +
+                '<input type="checkbox"' +
+                    ' class="toggle toggle-sm feature-toggle sub-feature-toggle mt-0.5"' +
+                    ' data-feature-key="' + sfaEscape(sub.key) + '"' +
+                    ' data-parent-key="' + sfaEscape(parentKey) + '"' +
+                    (sub.enabled ? ' checked' : '') + ' />' +
+                '<div class="min-w-0">' +
+                    '<div class="flex flex-wrap items-center gap-2">' +
+                        '<span class="text-xs font-medium text-gray-700">' + sfaEscape(sub.label || sub.key) + '</span>' +
+                        sfaDefaultBadge(sub.is_override === true) +
+                    '</div>' +
+                    sfaDescription(sub.description, 'text-[11px]') +
+                '</div>' +
+            '</label>';
+    }
+
+    function sfaModuleCard(module) {
+        var subs = (module.sub_features && module.sub_features.length) ? module.sub_features : [];
+        var enabledSubs = 0;
+        var subRows = '';
+
+        $.each(subs, function (index, sub) {
+            if (sub.enabled) enabledSubs++;
+            subRows += sfaSubFeatureRow(sub, module.key);
+        });
+
+        var subCount = subs.length
+            ? '<span class="module-sub-count badge badge-sm bg-blue-50 text-blue-600 border border-blue-100 text-[10px] font-semibold">' +
+                    enabledSubs + '/' + subs.length + ' sub-fitur aktif' +
+                '</span>'
+            : '';
+
+        var subBlock = subs.length
+            ? '<div class="feature-sub-list pl-4 border-l-2 border-gray-100 space-y-3 mt-4">' + subRows + '</div>'
+            : '';
+
+        return '' +
+            '<div class="feature-module rounded-2xl border border-gray-200 p-4" data-module-key="' + sfaEscape(module.key) + '">' +
+                '<label class="flex items-start gap-3 cursor-pointer">' +
+                    '<input type="checkbox"' +
+                        ' class="toggle feature-toggle module-toggle mt-1"' +
+                        ' data-feature-key="' + sfaEscape(module.key) + '"' +
+                        (module.enabled ? ' checked' : '') + ' />' +
+                    '<div class="min-w-0 flex-1">' +
+                        '<div class="flex flex-wrap items-center gap-2">' +
+                            '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(module.label || module.key) + '</span>' +
+                            sfaDefaultBadge(module.is_override === true) +
+                            subCount +
+                        '</div>' +
+                        sfaDescription(module.description, 'text-xs') +
+                    '</div>' +
+                '</label>' +
+                subBlock +
+            '</div>';
+    }
+
+    function sfaUpdateModuleCount($card) {
+        var $subs = $card.find('.sub-feature-toggle');
+        if (!$subs.length) return;
+
+        var checked = $subs.filter(':checked').length;
+        $card.find('.module-sub-count').text(checked + '/' + $subs.length + ' sub-fitur aktif');
+    }
+
+    function sfaSyncModuleState(card) {
+        var $card = $(card);
+        var enabled = $card.find('.module-toggle').prop('checked');
+        var $subList = $card.find('.feature-sub-list');
+
+        if (enabled) {
+            $subList.removeClass('opacity-50 pointer-events-none');
+        } else {
+            $subList.addClass('opacity-50 pointer-events-none');
+        }
+
+        // Children keep their own stored value; they are only frozen visually
+        // and disabled while the parent module is off.
+        $card.find('.sub-feature-toggle').each(function () {
+            this.disabled = !enabled;
+        });
+
+        sfaUpdateModuleCount($card);
+    }
+
+    function sfaRenderModules(response, modules) {
+        var $target = $('#feature-groups-school-feature-access');
         var groups = response.groups || {};
-        var features = response.features || [];
+        var ordered = sfaOrderedGroups(groups, modules, function (module) {
+            return module.group;
+        });
+
+        if (!ordered.length) ordered = ['lainnya'];
+
+        ordered.forEach(function (groupKey) {
+            var groupModules = modules.filter(function (module) {
+                return module.group === groupKey;
+            });
+
+            if (!groupModules.length) return;
+
+            var $group = $(sfaGroupShell(groupKey, groups[groupKey] || groupKey, 'grid grid-cols-1 gap-3'));
+            var $list = $group.find('.feature-card-list');
+
+            groupModules.forEach(function (module) {
+                var $card = $(sfaModuleCard(module));
+                $list.append($card);
+                sfaSyncModuleState($card);
+            });
+
+            $target.append($group);
+        });
+    }
+
+    /* ---- FLAT FALLBACK (legacy payload without modules) ---- */
+
+    function sfaRenderFlatFeatures(response) {
+        var $target = $('#feature-groups-school-feature-access');
+        var groups = response.groups || {};
+        var features = (response.features && response.features.length) ? response.features : [];
 
         if (!features.length) {
             $target.append(
@@ -231,32 +373,17 @@
             return;
         }
 
-        sfaFeatureGroups(groups, features).forEach(function (groupKey) {
-            var label = groups[groupKey] || groupKey;
+        sfaOrderedGroups(groups, features, function (feature) {
+            return feature.group;
+        }).forEach(function (groupKey) {
             var groupFeatures = features.filter(function (feature) {
                 return feature.group === groupKey;
             });
 
-            var $group = $(
-                '<div class="feature-group" data-group-key="' + sfaEscape(groupKey) + '">' +
-                    '<div class="flex items-center gap-2 mb-3">' +
-                        '<div class="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">' +
-                            '<i class="fa-solid fa-layer-group text-[#2563eb] text-sm"></i>' +
-                        '</div>' +
-                        '<h4 class="font-semibold text-gray-800">' + sfaEscape(label) + '</h4>' +
-                    '</div>' +
-                    '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 feature-card-list"></div>' +
-                '</div>'
-            );
-
+            var $group = $(sfaGroupShell(groupKey, groups[groupKey] || groupKey, 'grid grid-cols-1 md:grid-cols-2 gap-3'));
             var $list = $group.find('.feature-card-list');
 
             groupFeatures.forEach(function (feature) {
-                var isOverride = feature.is_override === true;
-                var description = feature.description
-                    ? '<p class="text-xs text-gray-500 mt-1 leading-relaxed">' + sfaEscape(feature.description) + '</p>'
-                    : '';
-
                 $list.append(
                     '<label class="flex items-start gap-3 p-4 rounded-2xl border border-gray-200 hover:border-blue-300 transition cursor-pointer">' +
                         '<input type="checkbox"' +
@@ -266,12 +393,9 @@
                         '<div class="min-w-0">' +
                             '<div class="flex flex-wrap items-center gap-2">' +
                                 '<span class="font-semibold text-sm text-gray-800">' + sfaEscape(feature.label || feature.key) + '</span>' +
-                                '<span class="feature-default-badge badge badge-sm badge-ghost text-[10px] font-semibold"' +
-                                    (isOverride ? ' hidden' : '') + '>' +
-                                    'Default' +
-                                '</span>' +
+                                sfaDefaultBadge(feature.is_override === true) +
                             '</div>' +
-                            description +
+                            sfaDescription(feature.description, 'text-xs') +
                         '</div>' +
                     '</label>'
                 );
@@ -279,6 +403,20 @@
 
             $target.append($group);
         });
+    }
+
+    function sfaRenderFeatureCards(response) {
+        var $target = $('#feature-groups-school-feature-access');
+        $target.empty();
+
+        var modules = response.modules;
+
+        if (Object.prototype.toString.call(modules) === '[object Array]' && modules.length) {
+            sfaRenderModules(response, modules);
+            return;
+        }
+
+        sfaRenderFlatFeatures(response);
     }
 
     function sfaOpenSchool(schoolId, schoolName) {
@@ -416,6 +554,14 @@
                 sfaPaginateSchools(1, value);
             }, 300);
         });
+    });
+
+    $(document).on('change', '#feature-groups-school-feature-access .module-toggle', function () {
+        sfaSyncModuleState($(this).closest('.feature-module'));
+    });
+
+    $(document).on('change', '#feature-groups-school-feature-access .sub-feature-toggle', function () {
+        sfaUpdateModuleCount($(this).closest('.feature-module'));
     });
 
     $(document).on('click', '.btn-open-school-feature-access', function (event) {

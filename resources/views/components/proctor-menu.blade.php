@@ -21,6 +21,7 @@
             <div class="content-dropdown pl-6 pr-3.5 w-full">
                 <div class="flex flex-col">
                     @if ($proctorSchool)
+                        @feature('proctor.dashboard')
                         <a href="{{ route('lms.proctor.view', [
                                 'role' => $user->role,
                                 'schoolName' => $proctorSchool->nama_sekolah,
@@ -28,6 +29,8 @@
                             ]) }}" class="link-href block py-2 text-[12px]">
                             Proctor Ujian
                         </a>
+                        @endfeature
+                        @feature('proctor.timeline')
                         <a href="{{ route('lms.proctor.timeline.view', [
                                 'role' => $user->role,
                                 'schoolName' => $proctorSchool->nama_sekolah,
@@ -35,9 +38,11 @@
                             ]) }}" class="link-href block py-2 text-[12px]">
                             Timeline Proctor
                         </a>
+                        @endfeature
                     @endif
 
                     @if ($proctorSchool && $isPic)
+                        @feature('proctor.pic')
                         <a href="{{ route('lms.proctor.pic.view', [
                                 'role' => $user->role,
                                 'schoolName' => $proctorSchool->nama_sekolah,
@@ -45,9 +50,11 @@
                             ]) }}" class="link-href block py-2 text-[12px]">
                             Persetujuan Buka Kunci (PIC)
                         </a>
+                        @endfeature
                     @endif
 
                     @if ($isApproverAdmin && !$proctorSchool)
+                        @feature('proctor.dashboard')
                         <a href="{{ route('lms.proctor.view', [
                                 'role' => $user->role,
                                 'schoolName' => 'semua',
@@ -55,9 +62,12 @@
                             ]) }}" class="link-href block py-2 text-[12px]">
                             Proctor — Semua Sesi
                         </a>
+                        @endfeature
+                        @feature('proctor.pic')
                         <a href="{{ route('admin.proctorApprovers.view') }}" class="link-href block py-2 text-[12px]">
                             Kelola PIC Buka Kunci
                         </a>
+                        @endfeature
                     @endif
                 </div>
             </div>

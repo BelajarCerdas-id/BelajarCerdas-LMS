@@ -18,8 +18,8 @@ class SchoolFeatureConfigTest extends TestCase
         $adminRoutePrefixes = (array) config('school-features.admin_prefixes', []);
         $adminPathPrefixes = (array) config('school-features.admin_path_prefixes', []);
 
-        foreach ((array) config('school-features.features', []) as $key => $feature) {
-            foreach ((array) ($feature['route_prefixes'] ?? []) as $prefix) {
+        foreach ($this->service()->definitions() as $key => $definition) {
+            foreach ($definition['route_prefixes'] as $prefix) {
                 foreach ($adminRoutePrefixes as $adminPrefix) {
                     $this->assertFalse(
                         str_starts_with($prefix, $adminPrefix),
@@ -28,11 +28,59 @@ class SchoolFeatureConfigTest extends TestCase
                 }
             }
 
-            foreach ((array) ($feature['path_prefixes'] ?? []) as $prefix) {
+            foreach ($definition['path_prefixes'] as $prefix) {
                 foreach ($adminPathPrefixes as $adminPrefix) {
                     $this->assertFalse(
                         str_starts_with($prefix, $adminPrefix),
                         "Feature [{$key}] path prefix [{$prefix}] collides with admin path prefix [{$adminPrefix}]."
+                    );
+                }
+            }
+        }
+    }
+
+    public function test_sub_prefixes_do_not_shadow_another_module(): void
+    {
+        $definitions = $this->service()->definitions();
+
+        $moduleRouteOwners = [];
+        $modulePathOwners = [];
+
+        foreach ($definitions as $key => $definition) {
+            if ($definition['parent'] !== null) {
+                continue;
+            }
+
+            foreach ($definition['route_prefixes'] as $prefix) {
+                $moduleRouteOwners[$prefix] = $key;
+            }
+
+            foreach ($definition['path_prefixes'] as $prefix) {
+                $modulePathOwners[$prefix] = $key;
+            }
+        }
+
+        foreach ($definitions as $subKey => $definition) {
+            if ($definition['parent'] === null) {
+                continue;
+            }
+
+            foreach ($definition['route_prefixes'] as $prefix) {
+                if (isset($moduleRouteOwners[$prefix])) {
+                    $this->assertSame(
+                        $definition['parent'],
+                        $moduleRouteOwners[$prefix],
+                        "Sub-feature [{$subKey}] route prefix [{$prefix}] duplicates another module's prefix."
+                    );
+                }
+            }
+
+            foreach ($definition['path_prefixes'] as $prefix) {
+                if (isset($modulePathOwners[$prefix])) {
+                    $this->assertSame(
+                        $definition['parent'],
+                        $modulePathOwners[$prefix],
+                        "Sub-feature [{$subKey}] path prefix [{$prefix}] duplicates another module's prefix."
                     );
                 }
             }
@@ -66,7 +114,7 @@ class SchoolFeatureConfigTest extends TestCase
     public function test_vice_principal_create_reflection_resolves_to_reflection(): void
     {
         $this->assertSame(
-            'reflection',
+            'reflection.daily',
             $this->service()->keyForNameAndPath(
                 'lms.student-vice-principal.create.reflection.view',
                 'lms/wakil-kesiswaan/sekolah/1/reflection-management/create'
@@ -80,18 +128,24 @@ class SchoolFeatureConfigTest extends TestCase
     public static function routeResolutionProvider(): array
     {
         return [
-            'attendance class list' => ['lms.teacherClassListSubjectAttendance.view', 'lms/guru/attendance', 'attendance'],
-            'attendance wins over gradebook class list' => ['lms.teacherClassListSubjectAttendance.view', 'lms/guru/class-list', 'attendance'],
-            'gradebook class list view' => ['lms.teacherClassList.view', 'lms/guru/class-list', 'gradebook'],
-            'gradebook class list paginate' => ['lms.teacherClassList.paginate', 'lms/guru/class-list/paginate', 'gradebook'],
-            'kepsek announcement store' => ['lms.kepsek.pengumuman.store', 'lms/kepsek/pengumuman', 'announcement'],
-            'exam entry form stays gated' => ['lms.studentAssessmentExam.form', 'lms/siswa/assessment-exam/form', 'assessment'],
+            'attendance class list' => ['lms.teacherClassListSubjectAttendance.view', 'lms/guru/attendance', 'attendance.subject'],
+            'attendance wins over gradebook class list' => ['lms.teacherClassListSubjectAttendance.view', 'lms/guru/class-list', 'attendance.subject'],
+            'gradebook class list view' => ['lms.teacherClassList.view', 'lms/guru/class-list', 'gradebook.class_list'],
+            'gradebook class list paginate' => ['lms.teacherClassList.paginate', 'lms/guru/class-list/paginate', 'gradebook.class_list'],
+            'kepsek announcement store' => ['lms.kepsek.pengumuman.store', 'lms/kepsek/pengumuman', 'announcement.headmaster'],
+            'exam entry form stays gated' => ['lms.studentAssessmentExam.form', 'lms/siswa/assessment-exam/form', 'assessment.exam'],
             'exam answer always allowed' => ['lms.studentAssessmentExam.answer', 'lms/siswa/assessment-exam/answer', null],
             'exam end always allowed' => ['lms.studentAssessmentExam.end', 'lms/siswa/assessment-exam/end', null],
             'start timer always allowed' => ['lms.startTimer.test', 'lms/siswa/assessment-exam/start-timer', null],
             'report tab switch always allowed' => ['lms.reportTabSwitch.cheating', 'lms/siswa/assessment-exam/report-tab-switch', null],
             'heartbeat cheating always allowed' => ['lms.heartbeat.cheating', 'lms/siswa/assessment-exam/heartbeat', null],
             'check attempt status cheating always allowed' => ['lms.checkAttemptStatus.cheating', 'lms/siswa/assessment-exam/check-attempt-status', null],
+            'library lks' => ['student.library.lks.index', 'lms/siswa/library/lks', 'library.lks'],
+            'library read is a book' => ['student.library.read.index', 'lms/siswa/library/read', 'library.books'],
+            'proctor timeline' => ['lms.proctor.timeline.view', 'lms/guru/proctor/timeline', 'proctor.timeline'],
+            'assessment grading' => ['lms.assessmentGrading.view', 'lms/guru/assessment-grading', 'assessment.grading'],
+            'rppm analysis word upload' => ['lms.schoolAdmin.registrasiGuru.analisis-rppm.word.upload', 'lms/guru/registrasi-guru/analisis-rppm', 'academic_documents.analisis_rppm'],
+            'curriculum analysis upload' => ['lms.schoolAdmin.registrasiGuru.analisis.upload', 'lms/guru/registrasi-guru/analisis', 'academic_documents.analisis'],
         ];
     }
 
