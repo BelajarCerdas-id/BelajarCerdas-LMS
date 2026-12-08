@@ -1324,21 +1324,9 @@ class AssessmentDebugController extends Controller
         $scorePerQuestion = $totalQuestions > 0 ? (100 / $totalQuestions) : 0;
 
         if ($isRemedial && $assessment->parent_assessment_id) {
-            $previousAssessment = null;
-            $relatedAssessments = SchoolAssessment::where(function ($q) use ($assessment) {
-                $q->where('id', $assessment->parent_assessment_id)->orWhere('parent_assessment_id', $assessment->parent_assessment_id);
-            })->whereHas('StudentAssessmentAnswer', function ($q) use ($studentId) {
-                $q->where('student_id', $studentId);
-            })->orderBy('start_date')->pluck('id')->toArray();
-
-            $currentIndex = array_search($assessment->id, $relatedAssessments);
-            if ($currentIndex !== false && $currentIndex > 0) {
-                $prevAssessmentId = $relatedAssessments[$currentIndex - 1];
-                $previousAssessment = SchoolAssessment::find($prevAssessmentId);
-            }
-
-            $cacheKeyWrong = "assessment-remedial-wrong-{$studentId}-prev-" . ($previousAssessment->id ?? 'none');
-            $wrongBankIds = Cache::get($cacheKeyWrong, []);
+            // target remedial = soal salah/kosong pada exam sebelumnya; sumber yang sama
+            // dengan form dan denominator summary (cache key lama sudah tidak dipakai).
+            $wrongBankIds = $this->summaryService->remedialTargetBankIds($assessment, $studentId);
 
             if (empty($wrongBankIds)) {
                 $totalRemedialQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $sourceAssessmentId)->count();

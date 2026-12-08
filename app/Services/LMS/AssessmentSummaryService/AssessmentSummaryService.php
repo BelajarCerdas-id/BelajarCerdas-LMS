@@ -3,8 +3,10 @@
 namespace App\Services\LMS\AssessmentSummaryService;
 
 use App\Models\SchoolAssessment;
+use App\Models\SchoolAssessmentComposition;
 use App\Models\SchoolAssessmentQuestion;
 use App\Models\StudentAssessmentAnswer;
+use App\Models\StudentAssessmentComposition;
 use App\Models\StudentAssessmentAttempt;
 use App\Models\StudentAssessmentSummary;
 use App\Models\StudentProjectSubmission;
@@ -203,7 +205,10 @@ class AssessmentSummaryService
             ? $assessment->parent_assessment_id
             : $assessment->id;
 
-        $query = SchoolAssessmentQuestion::where('school_assessment_id', $sourceId);
+        $query = SchoolAssessmentQuestion::where('school_assessment_id', $sourceId)
+            ->whereHas('LmsQuestionBank', function ($q) {
+                $q->where('status_bank_soal', 'Publish');
+            });
 
         if ($category === 'remedial' && $assessment->parent_assessment_id) {
             $wrongBankIds = $this->remedialWrongBankIds($assessment, $studentId);
@@ -216,11 +221,174 @@ class AssessmentSummaryService
     }
 
     /**
-     * Bank soal salah dari exam sebelumnya dalam rantai remedial (sumber yang sama
-     * dengan StudentAssessmentExamController saat membangun exam remedial).
+     * Bank soal yang harus muncul pada exam remedial: soal yang SALAH atau KOSONG
+     * pada exam sebelumnya dalam rantai remedial. Satu-satunya sumber kebenaran
+     * untuk form, penyimpanan jawaban, dan pembagi nilai (denominator) supaya
+     * ketiganya tidak pernah berbeda.
      */
-    private function remedialWrongBankIds(SchoolAssessment $assessment, int $studentId): array
+    public function remedialTargetBankIds(SchoolAssessment $assessment, int $studentId): array
     {
+        $previous = $this->previousAssessmentInRemedialChain($assessment, $studentId);
+
+        if (!$previous) {
+            return [];
+        }
+
+        $cacheKey = "assessment-remedial-target-v2-{$studentId}-prev-{$previous->id}";
+
+        if (Cache::has($cacheKey)) {
+            return Cache::get($cacheKey, []);
+        }
+
+        $offeredQuestions = $this->previousOfferedQuestions($previous, $studentId);
+
+        // Jawaban per bank soal pada exam sebelumnya. Satu bank soal bisa punya
+        // lebih dari satu baris jawaban; baris terakhir (id terbesar) yang dipakai.
+        $answersByBank = [];
+
+        $previousAnswers = StudentAssessmentAnswer::with('SchoolAssessmentQuestion')
+            ->where('student_id', $studentId)
+            ->where('school_assessment_id', $previous->id)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($previousAnswers as $answer) {
+            $bankId = $answer->SchoolAssessmentQuestion->question_bank_id ?? null;
+
+            if ($bankId === null) {
+                continue;
+            }
+
+            // baris terakhir (id terbesar) menang supaya hasil deterministik
+            $answersByBank[$bankId] = $answer;
+        }
+
+        $targetBankIds = [];
+
+        foreach ($offeredQuestions as $question) {
+            $bankId = $question->question_bank_id;
+
+            if ($bankId === null) {
+                continue;
+            }
+
+            if (!isset($answersByBank[$bankId])) {
+                // tidak dijawab sama sekali = kosong
+                $targetBankIds[] = $bankId;
+
+                continue;
+            }
+
+            $answer = $answersByBank[$bankId];
+
+            // salah: hanya jawaban submitted yang sudah dinilai (question_score NULL
+            // berarti essay belum dinilai, jadi bukan salah DAN bukan kosong)
+            if ($answer->status_answer === 'submitted'
+                && $answer->question_score !== null
+                && $answer->question_score <= 0) {
+                $targetBankIds[] = $bankId;
+
+                continue;
+            }
+
+            // kosong: baris ada tapi isinya kosong
+            if ($this->answerValueIsEmpty($answer->getRawOriginal('answer_value'))) {
+                $targetBankIds[] = $bankId;
+            }
+        }
+
+        $targetBankIds = array_values(array_unique(array_map('intval', $targetBankIds)));
+
+        Cache::put($cacheKey, $targetBankIds, now()->addHours(3));
+
+        return $targetBankIds;
+    }
+
+    /**
+     * Bank soal yang ditawarkan pada exam sebelum $assessment dalam rantai remedial
+     * (komposisi siswa + status Publish aware). Dipakai sebagai fallback saat target
+     * remedial kosong, supaya soal parent yang tidak pernah ditawarkan tetap ditolak.
+     */
+    public function remedialOfferedBankIds(SchoolAssessment $assessment, int $studentId): array
+    {
+        $previous = $this->previousAssessmentInRemedialChain($assessment, $studentId);
+
+        if (!$previous) {
+            return [];
+        }
+
+        return $this->previousOfferedQuestions($previous, $studentId)
+            ->pluck('question_bank_id')
+            ->filter(fn ($bankId) => $bankId !== null)
+            ->map(fn ($bankId) => (int) $bankId)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Soal yang ditawarkan pada exam sebelumnya, memakai aturan yang sama dengan
+     * StudentAssessmentExamController::studentAssessmentExamForm(): pool parent
+     * untuk remedial/susulan (susulan selalu seluruh pool), lalu filter komposisi
+     * siswa bila exam tersebut memakai komposisi.
+     */
+    private function previousOfferedQuestions(SchoolAssessment $previous, int $studentId)
+    {
+        $category = strtolower($previous->assessment_category ?? '');
+        $sourceId = in_array($category, ['remedial', 'susulan']) && $previous->parent_assessment_id
+            ? $previous->parent_assessment_id
+            : $previous->id;
+
+        $query = SchoolAssessmentQuestion::where('school_assessment_id', $sourceId)
+            ->whereHas('LmsQuestionBank', function ($q) {
+                $q->where('status_bank_soal', 'Publish');
+            });
+
+        if ($category === 'susulan' && $previous->parent_assessment_id) {
+            // susulan selalu memakai seluruh pool parent: komposisi siswa tidak
+            // berlaku dan filter whereNull('sac_id') akan mengosongkan pool.
+            return $query->get();
+        }
+
+        $hasCompositions = SchoolAssessmentComposition::where('school_assessment_id', $sourceId)->exists();
+
+        if ($hasCompositions) {
+            $studentComposition = StudentAssessmentComposition::where('school_assessment_id', $sourceId)
+                ->where('user_id', $studentId)
+                ->first();
+
+            if (!$studentComposition) {
+                return collect();
+            }
+
+            $query->where('sac_id', $studentComposition->sac_id);
+        } else {
+            $query->whereNull('sac_id');
+        }
+
+        if ($category === 'remedial' && $previous->parent_assessment_id) {
+            // exam remedial sebelumnya juga hanya menawarkan target bank soalnya
+            $previousTargetBankIds = $this->remedialTargetBankIds($previous, $studentId);
+
+            if (!empty($previousTargetBankIds)) {
+                $query->whereIn('question_bank_id', $previousTargetBankIds);
+            }
+        }
+
+        return $query->get();
+    }
+
+    /**
+     * Assessment sebelum $assessment dalam rantai remedialnya (parent + remedial
+     * yang sudah dijawab siswa, termasuk $assessment sendiri). Sama dengan
+     * StudentAssessmentExamController::remedialPreviousAssessment().
+     */
+    private function previousAssessmentInRemedialChain(SchoolAssessment $assessment, int $studentId): ?SchoolAssessment
+    {
+        if (!$assessment->parent_assessment_id) {
+            return null;
+        }
+
         $chain = SchoolAssessment::where(function ($q) use ($assessment) {
             $q->where('id', $assessment->parent_assessment_id)->orWhere('parent_assessment_id', $assessment->parent_assessment_id);
         })->where(function ($q) use ($assessment, $studentId) {
@@ -230,12 +398,50 @@ class AssessmentSummaryService
         })->orderBy('start_date')->pluck('id')->toArray();
 
         $currentIndex = array_search($assessment->id, $chain);
+
         if ($currentIndex === false || $currentIndex === 0) {
-            return [];
+            return null;
         }
 
-        $previousId = $chain[$currentIndex - 1];
+        return SchoolAssessment::find($chain[$currentIndex - 1]);
+    }
 
-        return Cache::get("assessment-remedial-wrong-{$studentId}-prev-{$previousId}", []);
+    /**
+     * Nilai jawaban mentah dianggap kosong bila NULL, '', '[]', '{}', atau array
+     * kosong setelah JSON decode.
+     */
+    private function answerValueIsEmpty($rawValue): bool
+    {
+        if ($rawValue === null) {
+            return true;
+        }
+
+        if (is_array($rawValue)) {
+            return count($rawValue) === 0;
+        }
+
+        $rawValue = trim((string) $rawValue);
+
+        if ($rawValue === '' || $rawValue === '[]' || $rawValue === '{}') {
+            return true;
+        }
+
+        $decoded = json_decode($rawValue, true);
+
+        if (json_last_error() === JSON_ERROR_NONE) {
+            return $decoded === null || $decoded === [] || $decoded === '';
+        }
+
+        return false;
+    }
+
+    /**
+     * Bank soal salah dari exam sebelumnya dalam rantai remedial (dipakai
+     * offeredQuestionsQuery). Didelegasikan ke remedialTargetBankIds() supaya
+     * pembagi nilai tidak pernah berbeda dari soal yang disajikan form.
+     */
+    private function remedialWrongBankIds(SchoolAssessment $assessment, int $studentId): array
+    {
+        return $this->remedialTargetBankIds($assessment, $studentId);
     }
 }

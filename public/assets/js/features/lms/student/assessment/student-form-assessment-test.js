@@ -312,6 +312,11 @@ function uploadAttachmentFile(questionId, file) {
 
 function renderAssessmentFormContent(selectedIndex, response) {
 
+    if (response && response.locked) {
+        showAssessmentLocked(response.message);
+        return;
+    }
+
     installAssessmentAnswerGuard();
 
     const formAssessment = $('#form-assessment-test');
@@ -1589,6 +1594,24 @@ function renderAssessmentFormContent(selectedIndex, response) {
         $('#btn-submit-exit-assessment-test').show();
         $('#empty-message-assessment-form').show();
     }
+}
+
+// A susulan the student is not eligible for: the server answers the form
+// fetch with 200 + { locked: true, message } instead of questions. Explain
+// why and send the student back to the assessment list (same URL as
+// notEligibleForAssessment() in start-timer-assessment-test.js).
+function showAssessmentLocked(message) {
+    if (typeof Swal.close === 'function') Swal.close();
+    Swal.fire({
+        icon: 'warning',
+        title: 'Tidak bisa mengikuti assessment ini',
+        text: message || 'Assessment ini tidak tersedia untukmu.',
+        allowOutsideClick: false,
+        allowEscapeKey: false,
+        confirmButtonText: 'OK'
+    }).then(() => {
+        window.location.href = `/lms/${role}/${schoolName}/${schoolId}/curriculum/${curriculumId}/subject/${mapelId}/learning/assessment/${assessmentTypeId}`;
+    });
 }
 
 function fetchAssessmentFormAfterStart() {

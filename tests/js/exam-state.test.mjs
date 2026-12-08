@@ -467,6 +467,27 @@ test('a not_started exam keeps the student on the page with a dismissible dialog
     assert.equal(s.get('isWarningModalOpen'), false, 'pre-start dialog closed');
 });
 
+test('a 403 not_eligible explains why and never starts the retry loop', () => {
+    const s = createSandbox();
+
+    s.run('startTimer()');
+    s.timerRequests()[0].error({
+        status: 403,
+        responseJSON: { status: 'not_eligible', message: 'Kamu sudah mengerjakan assessment utama.' },
+    });
+
+    const modals = s.swalShots.filter((o) => o.title === 'Tidak bisa mengikuti assessment ini');
+    assert.equal(modals.length, 1, 'exactly one ineligibility modal');
+    assert.equal(modals[0].text, 'Kamu sudah mengerjakan assessment utama.', 'the server message is shown');
+    assert.equal(s.swalShots.length, 1, 'no other dialog');
+    assert.equal(s.get('isWarningModalOpen'), true);
+    assert.equal(s.intervals.length, 0, 'no countdown started');
+
+    // drain any queued timer: a retry would issue another start-timer request
+    s.runTimers();
+    assert.equal(s.timerRequests().length, 1, 'no retry scheduled after a 403');
+});
+
 test('a pre-start poll that reports expired stops waiting without redirecting', () => {
     const s = createSandbox();
 
@@ -545,6 +566,35 @@ test('a non-empty active render never resurrects a finished (stopped/timed-out) 
     s.run('renderAssessmentFormContent(0, ' + JSON.stringify(response) + ')');
 
     assert.equal(s.get('examFinished'), true, 'a finished exam must stay finished on a late form response');
+});
+
+test('a locked form response explains why, redirects to the assessment list and renders nothing', () => {
+    const s = createExamSandbox();
+    const shots = [];
+    // the default stub swallows .then(); this case needs the redirect callback
+    s.sandbox.Swal.fire = (opts) => {
+        shots.push(opts);
+        return { then(cb) { if (typeof cb === 'function') cb(); return this; } };
+    };
+
+    s.run('renderAssessmentFormContent(0, ' + JSON.stringify({
+        data: [],
+        questionsAnswer: [],
+        schoolAssessment: {},
+        locked: true,
+        message: 'Kamu sudah mengerjakan assessment utama.',
+    }) + ')');
+
+    assert.equal(shots.length, 1, 'exactly one modal');
+    assert.equal(shots[0].title, 'Tidak bisa mengikuti assessment ini');
+    assert.equal(shots[0].text, 'Kamu sudah mengerjakan assessment utama.', 'the server reason is shown');
+    assert.equal(
+        s.sandbox.location.href,
+        '/lms/student/sekolah/1/curriculum/1/subject/1/learning/assessment/1',
+        'redirects to the assessment list',
+    );
+    assert.equal(s.run('questions.length'), 0, 'no question assigned from the empty data');
+    assert.equal(s.run('typeof window.assessmentAnswerGuard'), 'undefined', 'the render exits before setup');
 });
 
 // ---- review gates: the server strips correctness fields until an attempt is released ----

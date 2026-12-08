@@ -229,6 +229,7 @@ function startTimer() {
                 }
             },
             error: function (xhr) {
+                if (xhr.status === 403 && xhr.responseJSON?.status === 'not_eligible') return notEligibleForAssessment(xhr.responseJSON.message);
                 if (xhr.status === 403 && xhr.responseJSON?.status === 'denied') return deniedByTeacher();
                 if (xhr.status === 410) return handleExamStopped();
 
@@ -322,6 +323,22 @@ function startTimer() {
             icon: 'error',
             title: 'Tidak diizinkan',
             text: 'Guru tidak mengizinkan kamu mengikuti ujian ini.',
+            allowOutsideClick: false,
+            allowEscapeKey: false,
+            confirmButtonText: 'OK'
+        }).then(() => {
+            window.location.href = `/lms/${role}/${schoolName}/${schoolId}/curriculum/${curriculumId}/subject/${mapelId}/learning/assessment/${assessmentTypeId}`;
+        });
+    }
+
+    function notEligibleForAssessment(message) {
+        stopWaitingForTeacher();
+        stopWaitingForExamStart();
+        isWarningModalOpen = true;
+        Swal.fire({
+            icon: 'warning',
+            title: 'Tidak bisa mengikuti assessment ini',
+            text: message || 'Assessment ini tidak tersedia untukmu.',
             allowOutsideClick: false,
             allowEscapeKey: false,
             confirmButtonText: 'OK'

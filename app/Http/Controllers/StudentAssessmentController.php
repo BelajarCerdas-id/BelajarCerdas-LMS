@@ -92,16 +92,21 @@ class StudentAssessmentController extends Controller
             $hasPassed = ($mainScore !== null && $mainScore >= $kkm) || ($susulanScore !== null && $susulanScore >= $kkm) || ($remedialScore !== null && $remedialScore >= $kkm);
         }
     
-        $data = $assessments->filter(function ($assessment) use ($summary, $finalScore, $kkm, $hasPassed) {
+        $data = $assessments->filter(function ($assessment) use ($summary, $finalScore, $kkm, $hasPassed, $user) {
     
             $category = strtolower($assessment->assessment_category ?? 'main');
     
             // MAIN -> selalu tampil
             if ($category === 'main') return true;
     
-            // SUSULAN -> jika belum ada nilai main
+            // SUSULAN -> hanya jika belum ada nilai main DAN belum mengerjakan ujian
+            // utama (attempt final/in_progress atau jawaban submitted menutup susulan)
             if ($category === 'susulan') {
-                return !$summary || is_null($summary->main_score);
+                if ($summary && !is_null($summary->main_score)) {
+                    return false;
+                }
+
+                return $this->susulanBlockedReason($assessment, (int) $user->id) === null;
             }
 
             if (!$summary) {
@@ -189,6 +194,49 @@ class StudentAssessmentController extends Controller
         return response()->json([
             'data' => $data,
         ]);
+    }
+
+    /**
+     * Alasan kartu susulan disembunyikan (null = boleh tampil). Sama dengan gate
+     * server-side di StudentAssessmentExamController: susulan hanya untuk siswa
+     * yang belum mengerjakan ujian utama.
+     */
+    private function susulanBlockedReason(SchoolAssessment $assessment, int $userId): ?string
+    {
+        if (strtolower($assessment->assessment_category ?? '') !== 'susulan' || !$assessment->parent_assessment_id) {
+            return null;
+        }
+
+        $parentId = $assessment->parent_assessment_id;
+
+        $parentAttempt = StudentAssessmentAttempt::where('student_id', $userId)
+            ->where('school_assessment_id', $parentId);
+
+        $alreadyDone = (clone $parentAttempt)
+            ->where(function ($q) {
+                $q->whereNotNull('finalized_at')
+                    ->orWhereIn('status', ['submitted', 'timeout', 'cheating']);
+            })
+            ->exists();
+
+        if ($alreadyDone) {
+            return 'Kamu sudah mengerjakan ujian utama, susulan tidak tersedia.';
+        }
+
+        if ((clone $parentAttempt)->where('status', 'in_progress')->exists()) {
+            return 'Selesaikan ujian utama terlebih dahulu.';
+        }
+
+        $hasSubmittedAnswers = StudentAssessmentAnswer::where('student_id', $userId)
+            ->where('school_assessment_id', $parentId)
+            ->where('status_answer', 'submitted')
+            ->exists();
+
+        if ($hasSubmittedAnswers) {
+            return 'Kamu sudah mengerjakan ujian utama, susulan tidak tersedia.';
+        }
+
+        return null;
     }
     
     public function checkAssessmentStatus($assessmentId)

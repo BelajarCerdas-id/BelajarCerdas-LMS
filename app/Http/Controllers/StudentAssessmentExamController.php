@@ -57,6 +57,22 @@ class StudentAssessmentExamController extends Controller
         // AMBIL ASSESSMENT
         $schoolAssessment = SchoolAssessment::where('id', $assessmentId)->first();
 
+        // SUSULAN: hanya untuk siswa yang belum mengerjakan ujian utama (defense in depth,
+        // kartu di dashboard juga disembunyikan oleh StudentAssessmentController).
+        $susulanBlockedReason = $this->susulanBlockedReason($schoolAssessment, (int) $user->id);
+
+        if ($susulanBlockedReason !== null) {
+            return ExamStateHeaders::noStore(response()->json([
+                'data' => [],
+                'questionsAnswer' => [],
+                // payload yang sama dengan respons normal: renderer klien membaca
+                // response.schoolAssessment.show_score/show_answer sebelum cek data[].
+                'schoolAssessment' => $this->examFormAssessmentPayload($schoolAssessment),
+                'locked' => true,
+                'message' => $susulanBlockedReason,
+            ]));
+        }
+
         // REMEDIAL LOGIC (AMBIL CATEGORY & PARENT)
         $assessmentCategory = strtolower($schoolAssessment->assessment_category ?? '');
         $parentAssessmentId = $schoolAssessment->parent_assessment_id;
@@ -79,36 +95,8 @@ class StudentAssessmentExamController extends Controller
         }
 
         if ($assessmentCategory === 'remedial' && $parentAssessmentId) {
-
-            $previousAssessment = $this->remedialPreviousAssessment($schoolAssessment, $user->id);
-
-            // CACHE KEY
-            $cacheKeyWrong = "assessment-remedial-wrong-{$user->id}-prev-" . ($previousAssessment->id ?? 'none');
-
-            if (Cache::has($cacheKeyWrong)) {
-
-                $wrongBankIds = Cache::get($cacheKeyWrong);
-
-            } else {
-
-                if ($previousAssessment) {
-
-                    $previousAnswers = StudentAssessmentAnswer::with('SchoolAssessmentQuestion')->where('student_id', $user->id)->where('school_assessment_id', $previousAssessment->id)->get();
-
-                    foreach ($previousAnswers as $ans) {
-
-                        if ($ans->status_answer === 'submitted' && $ans->question_score !== null && $ans->question_score <= 0) {
-                            if ($ans->SchoolAssessmentQuestion) {
-                                $wrongBankIds[] = $ans->SchoolAssessmentQuestion->question_bank_id;
-                            }
-                        }
-                    }
-                }
-
-                $wrongBankIds = array_values(array_unique($wrongBankIds));
-
-                Cache::put($cacheKeyWrong, $wrongBankIds, now()->addHours(3));
-            }
+            // remedil = soal yang salah ATAU kosong pada exam sebelumnya dalam rantai
+            $wrongBankIds = $this->summaryService->remedialTargetBankIds($schoolAssessment, (int) $user->id);
         }
 
         $forceRefresh = request()->boolean('force_refresh') || request()->filled('force_refresh');
@@ -134,7 +122,13 @@ class StudentAssessmentExamController extends Controller
         });
 
         // FILTER BERDASARKAN KOMPOSISI SISWA.
-        if ($hasCompositions) {
+        if ($assessmentCategory === 'susulan' && $parentAssessmentId) {
+            // Susulan selalu memakai SELURUH pool soal parent: komposisi siswa tidak
+            // berlaku (siswa tanpa baris komposisi tetap dapat semua soal) dan filter
+            // legacy whereNull('sac_id') tidak dipakai karena baris soal parent
+            // membawa sac_id sehingga pool akan kosong.
+            $questionPool = $questionPool->values();
+        } elseif ($hasCompositions) {
 
             if ($studentComposition) {
                 // Siswa hanya mendapatkan soal dari komposisinya sendiri.
@@ -641,7 +635,7 @@ class StudentAssessmentExamController extends Controller
         return ExamStateHeaders::noStore(response()->json([
             'data' => $canSeeQuestions ? $questions : [],
             'questionsAnswer' => $canSeeQuestions ? $questionsAnswer : [],
-            'schoolAssessment' => $schoolAssessment,
+            'schoolAssessment' => $this->examFormAssessmentPayload($schoolAssessment),
             'user' => $user,
             'attempt' => $attempt ? [
                 'status' => $attempt->status,
@@ -671,6 +665,16 @@ class StudentAssessmentExamController extends Controller
         $userId = Auth::id();
 
         $assessment = SchoolAssessment::findOrFail($assessmentId);
+
+        // SUSULAN: hanya siswa yang belum mengerjakan ujian utama yang boleh memulai.
+        $susulanBlockedReason = $this->susulanBlockedReason($assessment, (int) $userId);
+
+        if ($susulanBlockedReason !== null) {
+            return ExamStateHeaders::noStore(response()->json([
+                'status' => 'not_eligible',
+                'message' => $susulanBlockedReason,
+            ], 403));
+        }
 
         $schoolPartner = SchoolPartner::findOrFail($assessment->school_partner_id);
 
@@ -783,6 +787,16 @@ class StudentAssessmentExamController extends Controller
 
         $assessment = SchoolAssessment::findOrFail($assessmentId);
 
+        // SUSULAN: tolak sebelum ada penulisan jawaban apa pun.
+        $susulanBlockedReason = $this->susulanBlockedReason($assessment, (int) $userId);
+
+        if ($susulanBlockedReason !== null) {
+            return ExamStateHeaders::noStore(response()->json([
+                'status' => 'not_eligible',
+                'message' => $susulanBlockedReason,
+            ], 403));
+        }
+
         $schoolPartner = SchoolPartner::findOrFail($assessment->school_partner_id);
 
         $timezone = TimezoneHelper::getSchoolTimezone($schoolPartner);
@@ -854,11 +868,24 @@ class StudentAssessmentExamController extends Controller
         }
 
         // ambil soal
+        // Remedial/susulan child assessments carry no SchoolAssessmentQuestion rows of
+        // their own: the form serves the parent's pool, so the browser posts a parent
+        // question id. Accept both ids but keep findOrFail so a question from an
+        // unrelated assessment still raises ModelNotFoundException.
         $schoolQuestion = SchoolAssessmentQuestion::with('lmsQuestionBank')
-            ->where('school_assessment_id', $assessmentId)
+            ->whereIn('school_assessment_id', $this->answerQuestionAssessmentIds($assessment))
             ->findOrFail($request->school_assessment_question_id);
 
         $question = $schoolQuestion->lmsQuestionBank;
+
+        // REMEDIAL: hanya soal milik target remedial yang boleh dinilai. Aturannya
+        // sama dengan /end lewat saveInFlightAnswer() (remedialQuestionAllowed()).
+        if (!$this->remedialQuestionAllowed($assessment, (int) $userId, $schoolQuestion)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Soal ini bukan bagian dari remedial kamu.',
+            ], 422);
+        }
 
         // cari jawaban siswa
         $answer = StudentAssessmentAnswer::where('student_id', $userId)->where('school_assessment_question_id', $request->school_assessment_question_id)
@@ -903,19 +930,25 @@ class StudentAssessmentExamController extends Controller
 
         if ($isRemedial && $assessment->parent_assessment_id) {
 
-            $previousAssessment = $this->remedialPreviousAssessment($assessment, $userId);
+            // target remedial = soal salah ATAU kosong pada exam sebelumnya
+            $remedialTargetBankIds = $this->summaryService->remedialTargetBankIds($assessment, (int) $userId);
 
-            // cache key harus sama dengan form
-            $cacheKeyWrong = "assessment-remedial-wrong-{$userId}-prev-" . ($previousAssessment->id ?? 'none');
-
-            $wrongBankIds = Cache::get($cacheKeyWrong, []);
-
-            // fallback kalau cache kosong
-            if (empty($wrongBankIds)) {
-                $totalQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->parent_assessment_id)->count();
+            if (!empty($remedialTargetBankIds)) {
+                $totalQuestions = count($remedialTargetBankIds);
             } else {
-                $totalQuestions = count($wrongBankIds);
+                // target kosong: pakai soal yang benar-benar ditawarkan pada exam sebelumnya
+                $offeredBankIds = $this->summaryService->remedialOfferedBankIds($assessment, (int) $userId);
+
+                $totalQuestions = !empty($offeredBankIds)
+                    ? count($offeredBankIds)
+                    : SchoolAssessmentQuestion::where('school_assessment_id', $assessment->parent_assessment_id)->count();
             }
+
+        } elseif ($assessmentCategory === 'susulan' && $assessment->parent_assessment_id) {
+
+            // susulan memakai pool soal parent, jadi totalnya dari parent pula
+            // (kalau dihitung dari id child hasilnya 0 dan summary/proctor kacau).
+            $totalQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->parent_assessment_id)->count();
 
         } else {
 
@@ -1354,6 +1387,13 @@ class StudentAssessmentExamController extends Controller
             return false;
         }
 
+        // /end must not persist a remedial answer outside the target set: it is not
+        // scored or counted. Finalization still proceeds (return false here only
+        // skips this one answer row).
+        if (!$this->remedialQuestionAllowed($assessment, $userId, $schoolQuestion)) {
+            return false;
+        }
+
         $existingCurrentAnswer = StudentAssessmentAnswer::where('student_id', $userId)
             ->where('school_assessment_id', $assessmentId)
             ->where('school_assessment_question_id', $currentQuestionId)
@@ -1406,27 +1446,104 @@ class StudentAssessmentExamController extends Controller
     }
 
     /**
-     * Assessment before $assessment in its remedial chain (the parent plus remedials
-     * the student has answered, counting $assessment itself). Every wrong-answer
-     * cache key is built from this so form, answer and end always agree.
+     * Payload 'schoolAssessment' untuk respons form (normal maupun gate susulan)
+     * supaya kedua respons tidak pernah berbeda bentuk.
      */
-    private function remedialPreviousAssessment(SchoolAssessment $assessment, int $userId): ?SchoolAssessment
+    private function examFormAssessmentPayload(SchoolAssessment $assessment): array
     {
-        $chain = SchoolAssessment::where(function ($q) use ($assessment) {
-            $q->where('id', $assessment->parent_assessment_id)->orWhere('parent_assessment_id', $assessment->parent_assessment_id);
-        })->where(function ($q) use ($assessment, $userId) {
-            $q->where('id', $assessment->id)->orWhereHas('StudentAssessmentAnswer', function ($q) use ($userId) {
-                $q->where('student_id', $userId);
-            });
-        })->orderBy('start_date')->pluck('id')->toArray();
+        return $assessment->toArray();
+    }
 
-        $currentIndex = array_search($assessment->id, $chain);
-
-        if ($currentIndex === false || $currentIndex === 0) {
+    /**
+     * Alasan seorang siswa tidak boleh mengerjakan susulan (null = boleh).
+     * Susulan hanya untuk siswa yang BELUM mengerjakan ujian utama: attempt yang
+     * sudah difinalisasi/submitted/timeout/cheating, attempt yang masih berjalan,
+     * atau jawaban submitted pada parent semuanya menutup susulan.
+     */
+    private function susulanBlockedReason(SchoolAssessment $assessment, int $userId): ?string
+    {
+        if (strtolower($assessment->assessment_category ?? '') !== 'susulan' || !$assessment->parent_assessment_id) {
             return null;
         }
 
-        return SchoolAssessment::find($chain[$currentIndex - 1]);
+        $parentId = $assessment->parent_assessment_id;
+
+        $parentAttempt = StudentAssessmentAttempt::where('student_id', $userId)
+            ->where('school_assessment_id', $parentId);
+
+        $alreadyDone = (clone $parentAttempt)
+            ->where(function ($q) {
+                $q->whereNotNull('finalized_at')
+                    ->orWhereIn('status', ['submitted', 'timeout', 'cheating']);
+            })
+            ->exists();
+
+        if ($alreadyDone) {
+            return 'Kamu sudah mengerjakan ujian utama, susulan tidak tersedia.';
+        }
+
+        if ((clone $parentAttempt)->where('status', 'in_progress')->exists()) {
+            return 'Selesaikan ujian utama terlebih dahulu.';
+        }
+
+        $hasSubmittedAnswers = StudentAssessmentAnswer::where('student_id', $userId)
+            ->where('school_assessment_id', $parentId)
+            ->where('status_answer', 'submitted')
+            ->exists();
+
+        if ($hasSubmittedAnswers) {
+            return 'Kamu sudah mengerjakan ujian utama, susulan tidak tersedia.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Satu-satunya aturan keanggotaan soal remedial, dipakai /answer dan /end
+     * (saveInFlightAnswer). Bukan remedial -> selalu boleh.
+     * - target remedial non-kosong: wajib ada di target (salah/kosong exam sebelumnya);
+     * - target kosong: fallback ke bank soal yang ditawarkan exam sebelumnya
+     *   (komposisi + Publish aware), supaya soal yang tak pernah disajikan tetap ditolak;
+     * - keduanya kosong: data legacy/rusak -> pertahankan perilaku lama (boleh).
+     */
+    private function remedialQuestionAllowed(SchoolAssessment $assessment, int $userId, SchoolAssessmentQuestion $question): bool
+    {
+        if (strtolower($assessment->assessment_category ?? '') !== 'remedial' || !$assessment->parent_assessment_id) {
+            return true;
+        }
+
+        $targetBankIds = $this->summaryService->remedialTargetBankIds($assessment, $userId);
+
+        if (!empty($targetBankIds)) {
+            return in_array((int) $question->question_bank_id, $targetBankIds, true);
+        }
+
+        $offeredBankIds = $this->summaryService->remedialOfferedBankIds($assessment, $userId);
+
+        if (!empty($offeredBankIds)) {
+            return in_array((int) $question->question_bank_id, $offeredBankIds, true);
+        }
+
+        // legacy fallback: tidak ada target dan tidak ada soal yang bisa direkonstruksi
+        return true;
+    }
+
+    /**
+     * Assessment ids whose question pool the answer endpoint accepts for $assessment.
+     * Remedial/susulan children have no SchoolAssessmentQuestion rows (the form serves
+     * the parent pool), so their parent id is included. Order/dedup keeps the lookup
+     * list stable and int-typed.
+     */
+    private function answerQuestionAssessmentIds(SchoolAssessment $assessment): array
+    {
+        $ids = [(int) $assessment->id];
+
+        if (in_array(strtolower($assessment->assessment_category ?? ''), ['remedial', 'susulan'], true)
+            && $assessment->parent_assessment_id) {
+            $ids[] = (int) $assessment->parent_assessment_id;
+        }
+
+        return array_values(array_unique($ids));
     }
 
     private function calculateSingleQuestionScore($assessment, $schoolQuestion, $question, $answerData, $userId)
@@ -1439,14 +1556,13 @@ class StudentAssessmentExamController extends Controller
         $isRemedial = $assessmentCategory === 'remedial';
 
         if ($isRemedial && $assessment->parent_assessment_id) {
-            $previousAssessment = $this->remedialPreviousAssessment($assessment, $userId);
-            $cacheKeyWrong = "assessment-remedial-wrong-{$userId}-prev-" . ($previousAssessment->id ?? 'none');
-            $wrongBankIds = Cache::get($cacheKeyWrong, []);
+            // target remedial = soal salah ATAU kosong pada exam sebelumnya
+            $remedialTargetBankIds = $this->summaryService->remedialTargetBankIds($assessment, (int) $userId);
 
-            if (empty($wrongBankIds)) {
+            if (empty($remedialTargetBankIds)) {
                 $totalQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->parent_assessment_id)->count();
             } else {
-                $totalQuestions = count($wrongBankIds);
+                $totalQuestions = count($remedialTargetBankIds);
             }
         } else {
             $totalQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->id)->count();

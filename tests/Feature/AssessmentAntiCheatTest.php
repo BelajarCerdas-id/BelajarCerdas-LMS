@@ -907,7 +907,9 @@ class AssessmentAntiCheatTest extends TestCase
         $remedial1 = $makeRemedial('Remedial 1', now()->subDays(3));
         $remedial2 = $makeRemedial('Remedial 2', now()->subDay());
 
-        // student answered remedial 1 and got question A wrong; the wrong list is cached under remedial 1
+        // student answered remedial 1 and got question A wrong; the target list is now
+        // derived by AssessmentSummaryService::remedialTargetBankIds() from the answers,
+        // not from the retired assessment-remedial-wrong-* cache key
         $q1 = SchoolAssessmentQuestion::create([
             'school_assessment_id' => $remedial1->id,
             'question_bank_id' => $bankA->id,
@@ -921,7 +923,6 @@ class AssessmentAntiCheatTest extends TestCase
             'question_score' => 0,
             'status_answer' => 'submitted',
         ]);
-        Cache::put("assessment-remedial-wrong-{$seed['student']->id}-prev-{$remedial1->id}", [$bankA->id], 3600);
 
         $seedRemedial2 = array_merge($seed, ['assessment' => $remedial2]);
         $this->startAttempt($seedRemedial2);
