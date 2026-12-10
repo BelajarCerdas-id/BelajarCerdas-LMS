@@ -139,6 +139,13 @@ function paginateQuestionForReleaseDetail() {
                             textAfterImage = restText.trim(); // Hapus spasi berlebih pada teks setelah gambar
                         }
 
+                        // gambar ke-2 dan seterusnya tetap dirender inline agar soal multi-gambar tidak terpotong
+                        for (let i = 2; i < splitQuestions.length; i++) {
+                            const seg = splitQuestions[i].split('>');
+                            textAfterImage += `<img class="max-w-full sm:max-w-[25%]" ${seg[0]}>${seg.slice(1).join('>')}`;
+                        }
+                        textAfterImage = textAfterImage.trim();
+
                         // Gabungkan menjadi HTML: tampilkan teks sebelum gambar (questionTextOnly),
                         // lalu gambar (jika ada), lalu teks setelah gambar
                         const questionHTML = `

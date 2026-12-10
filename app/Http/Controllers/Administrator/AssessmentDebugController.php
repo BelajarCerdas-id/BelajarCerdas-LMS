@@ -1389,9 +1389,12 @@ class AssessmentDebugController extends Controller
                         break;
 
                     case 'MCMA':
-                        // Skalar diperlakukan sebagai daftar satu elemen.
+                        // Non-array tidak dinilai — sama dengan resolver live
+                        // (studentAssessmentExamAnswer / calculateSingleQuestionScore).
+                        // Menilai skalar sebagai daftar satu elemen membuat recount
+                        // menulis angka berbeda dari jalur live.
                         if (!is_array($answerData)) {
-                            $answerData = [$answerData];
+                            break;
                         }
                         if (is_array($answerData)) {
                             $correctOptions = $question->LmsQuestionOption
@@ -1402,17 +1405,15 @@ class AssessmentDebugController extends Controller
 
                             $totalCorrect = count($correctOptions);
                             if ($totalCorrect > 0) {
-                                $normalizedAnswers = array_map(fn($val) => trim((string)$val), $answerData);
-                                $maxScore = $isRemedial ? $scorePerQuestion : $schoolQuestion->question_weight;
-                                $wrongSelected = count(array_diff($normalizedAnswers, $correctOptions));
-
-                                // Option C: Hanya berikan skor parsial jika TIDAK ADA opsi salah yang dipilih
-                                if ($wrongSelected === 0) {
-                                    $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
-                                    $score = round(($correctSelected / $totalCorrect) * $maxScore, 2);
-                                } else {
-                                    $score = 0;
-                                }
+                                // Skor parsial proporsional: setiap opsi benar yang
+                                // dipilih mendapat bagian bobot soal. Opsi salah
+                                // diabaikan (tanpa penalti) — sama dengan resolver
+                                // live, supaya recount tidak menulis angka berbeda.
+                                // Bobot = question_weight, persis seperti jalur live.
+                                $maxScore = (float) $schoolQuestion->question_weight;
+                                $normalizedAnswers = array_unique(array_map(fn($val) => trim((string)$val), $answerData));
+                                $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
+                                $score = round(($correctSelected / $totalCorrect) * $maxScore, 2);
                             }
                         }
                         break;
@@ -1448,15 +1449,33 @@ class AssessmentDebugController extends Controller
                                 return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
                             })
                             ->mapWithKeys(function ($opt) {
-                                return [$opt->options_key => $opt->extra_data['answer']];
+                                return [trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))];
                             })
                             ->toArray();
 
-                        ksort($correctAnswers);
-                        ksort($answerData);
+                        $totalItems = count($correctAnswers);
 
-                        if ($correctAnswers === $answerData) {
-                            $score = $isRemedial ? $scorePerQuestion : $schoolQuestion->question_weight;
+                        if ($totalItems > 0) {
+                            // Skor parsial per pasangan kiri->kanan; item kosong
+                            // dihitung salah, key ekstra diabaikan. Bobot =
+                            // question_weight, sama dengan resolver live.
+                            $maxScore = (float) $schoolQuestion->question_weight;
+                            $normalizedAnswers = [];
+                            foreach ($answerData as $leftKey => $value) {
+                                $normalizedAnswers[trim((string) $leftKey)] = is_scalar($value)
+                                    ? trim((string) $value)
+                                    : null;
+                            }
+
+                            $correctCount = 0;
+                            foreach ($correctAnswers as $leftKey => $expected) {
+                                if (array_key_exists($leftKey, $normalizedAnswers)
+                                    && $normalizedAnswers[$leftKey] === $expected) {
+                                    $correctCount++;
+                                }
+                            }
+
+                            $score = round(($correctCount / $totalItems) * $maxScore, 2);
                         }
                         break;
                 }
@@ -1822,9 +1841,38 @@ class AssessmentDebugController extends Controller
                     $evalStatus = 'wrong';
                 } else {
                     // Skor > 0
-                    if ($tipeSoal === 'MCQ' || $tipeSoal === 'MATCHING' || $tipeSoal === 'PG_KOMPLEKS') {
-                        // Tipe soal ini tidak memiliki skor parsial; jawaban benar bernilai penuh
+                    if ($tipeSoal === 'MCQ' || $tipeSoal === 'MATCHING') {
+                        // Tipe all-or-nothing: skor > 0 berarti jawaban benar penuh
                         $evalStatus = 'correct';
+                    } elseif ($tipeSoal === 'PG_KOMPLEKS') {
+                        // PG_KOMPLEKS berskor parsial: 'correct' hanya jika SEMUA
+                        // item cocok, dihitung dari jawaban & kunci — bukan dari
+                        // toleransi pembulatan, supaya skor parsial tetap terlihat
+                        // parsial (mis. 0.5 dari bobot 1 tidak tampil 1.00).
+                        $itemAnswers = [];
+                        foreach ($options as $opt) {
+                            if (($opt['extra_data']['side'] ?? null) === 'item') {
+                                $itemAnswers[trim((string) $opt['key'])] = trim((string) ($opt['extra_data']['answer'] ?? ''));
+                            }
+                        }
+
+                        $studentPairs = [];
+                        if (is_array($rawAnswer)) {
+                            foreach ($rawAnswer as $leftKey => $value) {
+                                $studentPairs[trim((string) $leftKey)] = is_scalar($value) ? trim((string) $value) : null;
+                            }
+                        }
+
+                        $matchedItems = 0;
+                        foreach ($itemAnswers as $leftKey => $expected) {
+                            if (array_key_exists($leftKey, $studentPairs) && $studentPairs[$leftKey] === $expected) {
+                                $matchedItems++;
+                            }
+                        }
+
+                        $evalStatus = (count($itemAnswers) > 0 && $matchedItems === count($itemAnswers))
+                            ? 'correct'
+                            : 'partial';
                     } elseif ($tipeSoal === 'MCMA') {
                         $correctKeys = collect($options)->where('is_correct', true)->pluck('key')->map(fn($k) => strtolower(trim((string)$k)))->toArray();
                         $studentSelected = is_array($rawAnswer)
@@ -1853,6 +1901,9 @@ class AssessmentDebugController extends Controller
 
                 // Jika status jawaban 'correct' penuh dan selisih score dengan weight disebabkan oleh pembulatan kolom integer MySQL (misal 3 vs 3.33)
                 // Hanya untuk tipe soal non-ESSAY (soal objektif). Nilai ESSAY murni dari penilaian guru dan tidak boleh diubah otomatis.
+                // 'correct' kini hanya diberikan bila jawaban memang cocok penuh
+                // (MCMA: semua opsi benar; PG_KOMPLEKS: semua item cocok), jadi blok
+                // ini tidak bisa menaikkan skor parsial menjadi penuh.
                 if ($tipeSoal !== 'ESSAY' && $evalStatus === 'correct' && $weight > 0) {
                     if ($score <= 0 || abs($score - $weight) <= 0.5 || $score > $weight) {
                         $score = $weight;

@@ -676,6 +676,13 @@ function studentFormAssessment(selectedIndex = 0, showLoading = true, skipSessio
 
                 }
 
+                // gambar ke-2 dan seterusnya tetap dirender inline agar soal multi-gambar tidak terpotong
+                for (let i = 2; i < splitQuestions.length; i++) {
+                    const seg = splitQuestions[i].split('>');
+                    textAfterImage += `<img class="max-w-full sm:max-w-[45%]" ${seg[0]}>${seg.slice(1).join('>')}`;
+                }
+                textAfterImage = textAfterImage.trim();
+
                 // Gabungkan menjadi HTML: bungkus gambar dan teks
                 const questionImageAndTextAfter = `
                     <div class="flex flex-col gap-4 items-start">

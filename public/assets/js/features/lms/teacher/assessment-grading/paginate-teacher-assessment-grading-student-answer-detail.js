@@ -181,26 +181,38 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
             }
         }
 
-        const leftItems = optionsList.filter(o => o.options_key.startsWith('ITEM'));
+        // Items are LEFT* rows (extra_data.side === 'item'); categories are RIGHT* rows.
+        const itemRows = optionsList.filter(o => o.extra_data?.side === 'item');
         const correctAnswers = {};
-        leftItems.forEach(item => {
-            correctAnswers[item.options_key] = item.extra_data?.answer;
+        itemRows.forEach(item => {
+            correctAnswers[String(item.options_key).trim()] = String(item.extra_data?.answer ?? '').trim();
         });
+
+        const studentAnswers = {};
+        if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
+            Object.keys(answers).forEach(studentKey => {
+                studentAnswers[String(studentKey).trim()] = answers[studentKey];
+            });
+        }
 
         const total = Object.keys(correctAnswers).length;
 
-        if (!answers || Object.keys(answers).length === 0) {
+        if (Object.keys(studentAnswers).length === 0) {
             questionStatus = 'not_answered';
         } else {
             let correctCount = 0;
             Object.keys(correctAnswers).forEach(leftKey => {
-                if (answers[leftKey] === correctAnswers[leftKey]) {
+                const studentValue = studentAnswers[leftKey];
+                if (studentValue !== undefined && studentValue !== null
+                    && String(studentValue).trim() === correctAnswers[leftKey]) {
                     correctCount++;
                 }
             });
 
-            if (correctCount === total) {
+            if (total > 0 && correctCount === total) {
                 questionStatus = 'correct';
+            } else if (correctCount > 0) {
+                questionStatus = 'partial';
             } else {
                 questionStatus = 'wrong';
             }
@@ -209,10 +221,23 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
         if (!studentAnswer || studentAnswer.length === 0) {
             questionStatus = 'not_answered';
         } else {
-            const correctOptions = optionsList.filter(o => o.is_correct == 1).map(o => o.options_key);
+            const correctOptions = optionsList
+                .filter(o => o.is_correct == 1)
+                .map(o => String(o.options_key).trim());
             const studentOptions = Array.isArray(studentAnswer) ? studentAnswer : [studentAnswer];
-            const isCorrect = studentOptions.length === correctOptions.length && studentOptions.every(o => correctOptions.includes(o));
-            questionStatus = isCorrect ? 'correct' : 'wrong';
+            const selectedOptions = [...new Set(studentOptions.map(o => String(o).trim()))];
+            const correctSelected = selectedOptions.filter(o => correctOptions.includes(o)).length;
+
+            // Wrong picks cost nothing under the current scoring: every correct key selected is full credit.
+            // The extra wrong pick is still painted red per option, only the badge/theme follows the score.
+            if (correctOptions.length > 0 && correctSelected === correctOptions.length) {
+                questionStatus = 'correct';
+            } else if (correctSelected > 0) {
+                // MCMA proportional partial credit; MCQ has a single key so it stays correct/wrong
+                questionStatus = 'partial';
+            } else {
+                questionStatus = 'wrong';
+            }
         }
     }
 
@@ -228,6 +253,12 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
             statusBadge = `
                 <span class="text-xs font-semibold px-3 py-1 rounded-full bg-green-100 text-green-700">
                     Jawaban Benar
+                </span>
+            `;
+        } else if (questionStatus === 'partial') {
+            statusBadge = `
+                <span class="text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 text-amber-700">
+                    Sebagian Benar
                 </span>
             `;
         } else if (questionStatus === 'wrong') {
@@ -287,8 +318,14 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
                     optStyle = 'bg-emerald-50/90 text-emerald-950 border-emerald-400 font-bold shadow-2xs';
                     optTag = '<span class="text-[10px] px-2.5 py-1 rounded-lg bg-emerald-200/90 text-emerald-900 font-extrabold uppercase whitespace-nowrap tracking-wide"><i class="fa-solid fa-check mr-1 text-emerald-700"></i>Pilihan Siswa & Kunci Benar</span>';
                     badgeStyle = 'bg-emerald-600 text-white shadow-2xs';
+                } else if (isChosen && !isCorrect) {
+                    // Full credit still shows a stray pick as wrong so the teacher can see it.
+                    optStyle = 'bg-red-50/90 text-red-950 border-red-300 font-bold shadow-2xs';
+                    optTag = '<span class="text-[10px] px-2.5 py-1 rounded-lg bg-red-200/90 text-red-900 font-extrabold uppercase whitespace-nowrap tracking-wide"><i class="fa-solid fa-xmark mr-1 text-red-700"></i>Pilihan Siswa (Salah)</span>';
+                    badgeStyle = 'bg-red-600 text-white shadow-2xs';
                 }
-            } else if (questionStatus === 'wrong') {
+            } else if (questionStatus === 'wrong' || questionStatus === 'partial') {
+                // Partial answers keep the same per-option highlights: correct picks green, wrong picks red.
                 if (isChosen && isCorrect) {
                     optStyle = 'bg-emerald-50/90 text-emerald-950 border-emerald-400 font-bold shadow-2xs';
                     optTag = '<span class="text-[10px] px-2.5 py-1 rounded-lg bg-emerald-200/90 text-emerald-900 font-extrabold uppercase whitespace-nowrap tracking-wide"><i class="fa-solid fa-check mr-1 text-emerald-700"></i>Pilihan Siswa & Kunci Benar</span>';
@@ -528,21 +565,12 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
         `;
     }
 
-    const isRemedial = assessment.assessment_category === 'remedial';
-    const totalQuestions = questions.length;
-    const scorePerQuestion = totalQuestions > 0 ? (100 / totalQuestions) : 0;
-    const isCorrect = questionStatus === 'correct';
+    // Score display: always the stored server score on the question-weight scale
+    let displayScore = Number(answerData?.question_score ?? 0);
+    if (!Number.isFinite(displayScore)) displayScore = 0;
 
-    let displayScore = 0;
-    let maxScore = 0;
-
-    if (isRemedial && questionType !== 'essay') {
-        displayScore = isCorrect ? scorePerQuestion : 0;
-        maxScore = scorePerQuestion;
-    } else {
-        displayScore = answerData?.question_score ?? 0;
-        maxScore = question.school_assessment_question?.question_weight ?? 100;
-    }
+    let maxScore = Number(question.school_assessment_question?.question_weight ?? 100);
+    if (!Number.isFinite(maxScore)) maxScore = 100;
 
     // RENDER ESSAY
     function renderEssay() {
@@ -763,6 +791,13 @@ function renderGradingView(response, selectedIndex = 0, options = {}) {
         questionImage = `<img class="w-full sm:max-w-[45%]" ${imgTag}>`;
         textAfterImage = restText.trim();
     }
+
+    // gambar ke-2 dan seterusnya tetap dirender inline agar soal multi-gambar tidak terpotong
+    for (let i = 2; i < splitQuestions.length; i++) {
+        const seg = splitQuestions[i].split('>');
+        textAfterImage += `<img class="max-w-full sm:max-w-[45%]" ${seg[0]}>${seg.slice(1).join('>')}`;
+    }
+    textAfterImage = textAfterImage.trim();
 
     const questionImageAndTextAfter = `
         <div class="flex flex-col gap-4 items-start">

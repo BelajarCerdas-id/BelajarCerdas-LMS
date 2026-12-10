@@ -980,6 +980,10 @@ class StudentAssessmentExamController extends Controller
                 // MCMA
                 case 'MCMA':
 
+                    // Skor parsial proporsional: setiap opsi benar yang dipilih
+                    // mendapat bagian bobot soal (weight / total opsi benar).
+                    // Opsi salah diabaikan: tidak mengurangi skor dan tidak
+                    // menihilkan jawaban ("setiap jawaban benar mendapat skor").
                     if (is_array($answerData)) {
 
                         $correctOptions = $question->lmsQuestionOption()
@@ -991,16 +995,12 @@ class StudentAssessmentExamController extends Controller
                         $totalCorrect = count($correctOptions);
 
                         if ($totalCorrect > 0) {
-                            $normalizedAnswers = array_map(fn($val) => trim((string)$val), $answerData);
-                            $maxScore = $scorePerQuestion;
-                            $wrongSelected = count(array_diff($normalizedAnswers, $correctOptions));
-
-                            if ($wrongSelected === 0) {
-                                $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
-                                $score = round(($correctSelected / $totalCorrect) * $maxScore, 2);
-                            } else {
-                                $score = 0;
-                            }
+                            // array_unique: payload duplikat (["A","A","A"]) tidak boleh
+                            // digandakan — satu opsi benar hanya dihitung sekali, jadi
+                            // skor per soal tidak pernah melebihi question_weight.
+                            $normalizedAnswers = array_unique(array_map(fn($val) => trim((string)$val), $answerData));
+                            $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
+                            $score = round(($correctSelected / $totalCorrect) * $scorePerQuestion, 2);
                         }
 
                     }
@@ -1038,22 +1038,45 @@ class StudentAssessmentExamController extends Controller
 
                 case 'PG_KOMPLEKS':
 
-                    $correctAnswers = $question->lmsQuestionOption()->get()->filter(function ($opt) {
-                        return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
-                    })
-                        ->mapWithKeys(function ($opt) {
-                            return [
-                                $opt->options_key => $opt->extra_data['answer']
-                            ];
-                        })->toArray();
-
-                    ksort($correctAnswers);
+                    // Skor parsial proporsional per pasangan kiri->kanan: setiap
+                    // item yang cocok mendapat bagian bobot soal (weight / total
+                    // item). Item yang tidak dijawab dihitung salah; key ekstra
+                    // dari siswa diabaikan; tidak perlu cocok semua.
                     if (is_array($answerData)) {
-                        ksort($answerData);
-                    }
 
-                    if ($correctAnswers === $answerData) {
-                        $score = $scorePerQuestion;
+                        $correctAnswers = $question->lmsQuestionOption()
+                            ->get()
+                            ->filter(function ($opt) {
+                                return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
+                            })
+                            ->mapWithKeys(function ($opt) {
+                                return [
+                                    trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))
+                                ];
+                            })
+                            ->toArray();
+
+                        $totalItems = count($correctAnswers);
+
+                        if ($totalItems > 0) {
+                            $normalizedAnswers = [];
+                            foreach ($answerData as $leftKey => $value) {
+                                $normalizedAnswers[trim((string) $leftKey)] = is_scalar($value)
+                                    ? trim((string) $value)
+                                    : null;
+                            }
+
+                            $correctCount = 0;
+                            foreach ($correctAnswers as $leftKey => $expected) {
+                                if (array_key_exists($leftKey, $normalizedAnswers)
+                                    && $normalizedAnswers[$leftKey] === $expected) {
+                                    $correctCount++;
+                                }
+                            }
+
+                            $score = round(($correctCount / $totalItems) * $scorePerQuestion, 2);
+                        }
+
                     }
                 break;
 
@@ -1582,6 +1605,8 @@ class StudentAssessmentExamController extends Controller
                 break;
 
             case 'MCMA':
+                // Skor parsial proporsional: setiap opsi benar yang dipilih
+                // mendapat bagian bobot soal; opsi salah diabaikan (tanpa penalti).
                 if (is_array($answerData)) {
                     $correctOptions = $question->lmsQuestionOption()
                         ->where('is_correct', 1)
@@ -1592,16 +1617,11 @@ class StudentAssessmentExamController extends Controller
                     $totalCorrect = count($correctOptions);
 
                     if ($totalCorrect > 0) {
-                        $normalizedAnswers = array_map(fn($val) => trim((string)$val), $answerData);
-                        $maxScore = $scorePerQuestion;
-                        $wrongSelected = count(array_diff($normalizedAnswers, $correctOptions));
-
-                        if ($wrongSelected === 0) {
-                            $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
-                            $score = round(($correctSelected / $totalCorrect) * $maxScore, 2);
-                        } else {
-                            $score = 0;
-                        }
+                        // array_unique: opsi benar yang dipilih berulang dihitung
+                        // sekali (cegah skor > question_weight).
+                        $normalizedAnswers = array_unique(array_map(fn($val) => trim((string)$val), $answerData));
+                        $correctSelected = count(array_intersect($normalizedAnswers, $correctOptions));
+                        $score = round(($correctSelected / $totalCorrect) * $scorePerQuestion, 2);
                     }
                 }
                 break;
@@ -1628,20 +1648,36 @@ class StudentAssessmentExamController extends Controller
                 break;
 
             case 'PG_KOMPLEKS':
-                $correctAnswers = $question->lmsQuestionOption()->get()->filter(function ($opt) {
-                    return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
-                })
-                ->mapWithKeys(function ($opt) {
-                    return [$opt->options_key => $opt->extra_data['answer']];
-                })->toArray();
-
-                ksort($correctAnswers);
+                // Skor parsial proporsional per pasangan kiri->kanan; item kosong
+                // dihitung salah, key ekstra diabaikan, tanpa syarat cocok semua.
                 if (is_array($answerData)) {
-                    ksort($answerData);
-                }
+                    $correctAnswers = $question->lmsQuestionOption()->get()->filter(function ($opt) {
+                        return isset($opt->extra_data['side']) && $opt->extra_data['side'] === 'item';
+                    })
+                    ->mapWithKeys(function ($opt) {
+                        return [trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))];
+                    })->toArray();
 
-                if ($correctAnswers === $answerData) {
-                    $score = $scorePerQuestion;
+                    $totalItems = count($correctAnswers);
+
+                    if ($totalItems > 0) {
+                        $normalizedAnswers = [];
+                        foreach ($answerData as $leftKey => $value) {
+                            $normalizedAnswers[trim((string) $leftKey)] = is_scalar($value)
+                                ? trim((string) $value)
+                                : null;
+                        }
+
+                        $correctCount = 0;
+                        foreach ($correctAnswers as $leftKey => $expected) {
+                            if (array_key_exists($leftKey, $normalizedAnswers)
+                                && $normalizedAnswers[$leftKey] === $expected) {
+                                $correctCount++;
+                            }
+                        }
+
+                        $score = round(($correctCount / $totalItems) * $scorePerQuestion, 2);
+                    }
                 }
                 break;
 
