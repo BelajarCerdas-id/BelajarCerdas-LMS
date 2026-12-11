@@ -1451,6 +1451,10 @@ class AssessmentDebugController extends Controller
                             ->mapWithKeys(function ($opt) {
                                 return [trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))];
                             })
+                            ->filter(function ($expected) {
+                                // Item tanpa kunci jawaban bukan butir yang bisa dinilai.
+                                return $expected !== '';
+                            })
                             ->toArray();
 
                         $totalItems = count($correctAnswers);
@@ -1469,8 +1473,12 @@ class AssessmentDebugController extends Controller
 
                             $correctCount = 0;
                             foreach ($correctAnswers as $leftKey => $expected) {
-                                if (array_key_exists($leftKey, $normalizedAnswers)
-                                    && $normalizedAnswers[$leftKey] === $expected) {
+                                // Hanya nilai siswa yang benar-benar terisi (string
+                                // non-kosong) yang boleh cocok; false/''/null tidak.
+                                $studentValue = $normalizedAnswers[$leftKey] ?? null;
+                                if (is_string($studentValue)
+                                    && $studentValue !== ''
+                                    && $studentValue === $expected) {
                                     $correctCount++;
                                 }
                             }
@@ -1852,7 +1860,12 @@ class AssessmentDebugController extends Controller
                         $itemAnswers = [];
                         foreach ($options as $opt) {
                             if (($opt['extra_data']['side'] ?? null) === 'item') {
-                                $itemAnswers[trim((string) $opt['key'])] = trim((string) ($opt['extra_data']['answer'] ?? ''));
+                                $expected = trim((string) ($opt['extra_data']['answer'] ?? ''));
+                                // Item tanpa kunci jawaban tidak bisa dinilai:
+                                // jangan sampai label admin menganggapnya cocok.
+                                if ($expected !== '') {
+                                    $itemAnswers[trim((string) $opt['key'])] = $expected;
+                                }
                             }
                         }
 
@@ -1865,7 +1878,10 @@ class AssessmentDebugController extends Controller
 
                         $matchedItems = 0;
                         foreach ($itemAnswers as $leftKey => $expected) {
-                            if (array_key_exists($leftKey, $studentPairs) && $studentPairs[$leftKey] === $expected) {
+                            $studentValue = $studentPairs[$leftKey] ?? null;
+                            if (is_string($studentValue)
+                                && $studentValue !== ''
+                                && $studentValue === $expected) {
                                 $matchedItems++;
                             }
                         }

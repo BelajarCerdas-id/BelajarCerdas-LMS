@@ -1044,6 +1044,9 @@ class StudentAssessmentExamController extends Controller
                     // dari siswa diabaikan; tidak perlu cocok semua.
                     if (is_array($answerData)) {
 
+                        // Baris item tanpa kunci jawaban (answer kosong) bukan butir
+                        // yang bisa dinilai: jangan dihitung di totalItems dan jangan
+                        // pernah memberi skor.
                         $correctAnswers = $question->lmsQuestionOption()
                             ->get()
                             ->filter(function ($opt) {
@@ -1053,6 +1056,9 @@ class StudentAssessmentExamController extends Controller
                                 return [
                                     trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))
                                 ];
+                            })
+                            ->filter(function ($expected) {
+                                return $expected !== '';
                             })
                             ->toArray();
 
@@ -1068,8 +1074,13 @@ class StudentAssessmentExamController extends Controller
 
                             $correctCount = 0;
                             foreach ($correctAnswers as $leftKey => $expected) {
-                                if (array_key_exists($leftKey, $normalizedAnswers)
-                                    && $normalizedAnswers[$leftKey] === $expected) {
+                                // Hanya nilai siswa yang benar-benar terisi (string
+                                // non-kosong) yang boleh cocok; false/''/null tidak
+                                // pernah dianggap jawaban.
+                                $studentValue = $normalizedAnswers[$leftKey] ?? null;
+                                if (is_string($studentValue)
+                                    && $studentValue !== ''
+                                    && $studentValue === $expected) {
                                     $correctCount++;
                                 }
                             }
@@ -1656,7 +1667,12 @@ class StudentAssessmentExamController extends Controller
                     })
                     ->mapWithKeys(function ($opt) {
                         return [trim((string) $opt->options_key) => trim((string) ($opt->extra_data['answer'] ?? ''))];
-                    })->toArray();
+                    })
+                    ->filter(function ($expected) {
+                        // Item tanpa kunci jawaban bukan butir yang bisa dinilai.
+                        return $expected !== '';
+                    })
+                    ->toArray();
 
                     $totalItems = count($correctAnswers);
 
@@ -1670,8 +1686,12 @@ class StudentAssessmentExamController extends Controller
 
                         $correctCount = 0;
                         foreach ($correctAnswers as $leftKey => $expected) {
-                            if (array_key_exists($leftKey, $normalizedAnswers)
-                                && $normalizedAnswers[$leftKey] === $expected) {
+                            // Hanya nilai siswa yang benar-benar terisi (string
+                            // non-kosong) yang boleh cocok; false/''/null tidak.
+                            $studentValue = $normalizedAnswers[$leftKey] ?? null;
+                            if (is_string($studentValue)
+                                && $studentValue !== ''
+                                && $studentValue === $expected) {
                                 $correctCount++;
                             }
                         }
