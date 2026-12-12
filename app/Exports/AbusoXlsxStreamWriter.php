@@ -81,6 +81,19 @@ class AbusoXlsxStreamWriter
         'Belum Dinilai' => '…',
     ];
 
+    /**
+     * Question score used by the ABUSO TOTAL row. A null value (Belum Dinilai)
+     * is excluded from the denominator; a question not offered to a student has
+     * no entry at all and is excluded too.
+     */
+    private const STATUS_VALUES = [
+        'Benar' => 1.0,
+        'Parsial' => 0.5,
+        'Salah' => 0.0,
+        'Kosong' => 0.0,
+        'Belum Dinilai' => null,
+    ];
+
     private const STATUS_STYLES = [
         'Benar' => self::STYLE_ICON_BENAR,
         'Salah' => self::STYLE_ICON_SALAH,
@@ -89,7 +102,7 @@ class AbusoXlsxStreamWriter
         'Belum Dinilai' => self::STYLE_ICON_BELUM,
     ];
 
-    private const LEGEND = '✓ Benar · ✗ Salah · ½ Parsial · ○ Kosong · … Belum Dinilai';
+    private const LEGEND = '✓=1 · ½=0.5 · ✗=0 · ○=0 · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung)';
 
     // --- cellXfs indexes -----------------------------------------------------
     private const STYLE_DEFAULT = 0;
@@ -506,6 +519,11 @@ class AbusoXlsxStreamWriter
         $totalScore = 0.0;
         $totalWeight = 0.0;
 
+        /** @var array<int, float> $questionValueSum */
+        $questionValueSum = [];
+        /** @var array<int, int> $questionValueCount */
+        $questionValueCount = [];
+
         $students = $block['students'];
         ksort($students, SORT_NUMERIC);
 
@@ -537,6 +555,11 @@ class AbusoXlsxStreamWriter
 
                 if (isset($counts[$status])) {
                     $counts[$status]++;
+                }
+
+                if (array_key_exists($status, self::STATUS_VALUES) && self::STATUS_VALUES[$status] !== null) {
+                    $questionValueSum[$questionId] = ($questionValueSum[$questionId] ?? 0.0) + self::STATUS_VALUES[$status];
+                    $questionValueCount[$questionId] = ($questionValueCount[$questionId] ?? 0) + 1;
                 }
 
                 if (is_numeric($entry['score'])) {
@@ -576,8 +599,13 @@ class AbusoXlsxStreamWriter
         $this->writeInlineCell($xml, $this->columnLetter($column++).$row, 'TOTAL', self::STYLE_ABUSO_TOTAL);
         $this->writeInlineCell($xml, $this->columnLetter($column++).$row, '', self::STYLE_ABUSO_TOTAL);
 
-        foreach (array_keys($questionIds) as $unused) {
-            $this->writeStyledEmptyCell($xml, $this->columnLetter($column++).$row, self::STYLE_ABUSO_TOTAL);
+        foreach ($questionIds as $questionId) {
+            $valueCount = $questionValueCount[$questionId] ?? 0;
+            $value = $valueCount > 0
+                ? $questionValueSum[$questionId] / $valueCount
+                : 0.0;
+
+            $this->writeNumericCell($xml, $this->columnLetter($column++).$row, round($value, 6), self::STYLE_PERCENT);
         }
 
         foreach (self::STATUSES as $status) {
@@ -1005,14 +1033,6 @@ class AbusoXlsxStreamWriter
         $xml->text($this->sanitizeText($value));
         $xml->endElement(); // t
         $xml->endElement(); // is
-        $xml->endElement(); // c
-    }
-
-    private function writeStyledEmptyCell(XMLWriter $xml, string $reference, int $style): void
-    {
-        $xml->startElement('c');
-        $xml->writeAttribute('r', $reference);
-        $xml->writeAttribute('s', (string) $style);
         $xml->endElement(); // c
     }
 

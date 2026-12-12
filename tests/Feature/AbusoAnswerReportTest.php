@@ -1001,6 +1001,109 @@ class AbusoAnswerReportTest extends TestCase
         @unlink($path);
     }
 
+    public function test_abuso_total_row_shows_per_question_percentages(): void
+    {
+        $seed = $this->seedData();
+        $main = $seed['assessment'];
+
+        $students = [$seed['student']];
+
+        for ($index = 2; $index <= 5; $index++) {
+            $student = UserAccount::create([
+                'email' => 'abuso-total-'.$index.'@test.id',
+                'password' => 'secret',
+                'no_hp' => '08111112'.str_pad((string) $index, 2, '0', STR_PAD_LEFT),
+                'role' => 'Siswa',
+            ]);
+
+            StudentProfile::create([
+                'user_id' => $student->id,
+                'nama_lengkap' => 'Siswa Total '.$index,
+                'personal_email' => 'abuso-total-'.$index.'@test.id',
+                'enrollment_type' => 'B2B',
+                'school_partner_id' => $seed['partner']->id,
+                'nisn' => '5500000'.$index,
+            ]);
+
+            $students[] = $student;
+        }
+
+        $composition = SchoolAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'composition_name' => 'Paket Total',
+        ]);
+
+        $mcq = [['key' => 'A', 'correct' => true], ['key' => 'B', 'correct' => false]];
+
+        $q1 = $this->addQuestion($seed, 'MCQ', $mcq, 2, $composition->id);
+        $q2 = $this->addQuestion($seed, 'MCQ', $mcq, 2, $composition->id);
+
+        // Students 1-4 are offered both questions. Student 5 has no composition
+        // row, so only the question it actually answered becomes visible.
+        foreach (array_slice($students, 0, 4) as $student) {
+            StudentAssessmentComposition::create([
+                'school_assessment_id' => $main->id,
+                'sac_id' => $composition->id,
+                'user_id' => $student->id,
+            ]);
+        }
+
+        // Q1: Benar, Parsial, Salah, Kosong, Belum Dinilai -> 1.5 / 4.
+        $this->addAnswer($seed, $q1, 'A', 2, ['student_id' => $students[0]->id]);
+        $this->addAnswer($seed, $q1, 'A', 1, ['student_id' => $students[1]->id]);
+        $this->addAnswer($seed, $q1, 'B', 0, ['student_id' => $students[2]->id]);
+        $this->addAnswer($seed, $q1, null, 0, ['student_id' => $students[3]->id]);
+        $this->addAnswer($seed, $q1, 'A', 0, [
+            'student_id' => $students[4]->id,
+            'status_answer' => 'draft',
+            'question_score' => null,
+        ]);
+
+        // Q2: student 5 is not offered it, so its blank cell must not reach the
+        // denominator. 2 / 4 = 0.5 (a blank would have produced 2 / 5).
+        $this->addAnswer($seed, $q2, 'A', 2, ['student_id' => $students[0]->id]);
+        $this->addAnswer($seed, $q2, 'A', 2, ['student_id' => $students[1]->id]);
+        $this->addAnswer($seed, $q2, 'B', 0, ['student_id' => $students[2]->id]);
+        $this->addAnswer($seed, $q2, null, 0, ['student_id' => $students[3]->id]);
+
+        $path = $this->reportXlsxPath($seed);
+
+        $abuso = IOFactory::load($path)->getSheetByName('ABUSO');
+        $rows = $abuso->toArray(null, false, false, false);
+
+        // Legend documents the score map and how Belum Dinilai is handled.
+        $this->assertSame(
+            '✓=1 · ½=0.5 · ✗=0 · ○=0 · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung)',
+            $rows[1][0]
+        );
+
+        // Total row: q1 = 1.5/4, q2 = 2/4 (blank excluded), status counts,
+        // Skor, Bobot and the overall % stay unchanged.
+        $this->assertNotNull($rows[10][3]);
+        $this->assertNotNull($rows[10][4]);
+        $this->assertEquals(0.375, $rows[10][3]);
+        $this->assertEquals(0.5, $rows[10][4]);
+        $this->assertSame(3, $rows[10][5]);  // Benar
+        $this->assertSame(2, $rows[10][6]);  // Salah
+        $this->assertSame(1, $rows[10][7]);  // Parsial
+        $this->assertSame(2, $rows[10][8]);  // Kosong
+        $this->assertSame(1, $rows[10][9]);  // Belum
+        $this->assertEquals(7, $rows[10][10]);   // Skor
+        $this->assertEquals(18, $rows[10][11]);  // Bobot
+        $this->assertEqualsWithDelta(7 / 18, (float) $rows[10][12], 0.000001);
+
+        $this->assertSame('0.00%', $abuso->getStyle('D11')->getNumberFormat()->getFormatCode());
+        $this->assertSame('0.00%', $abuso->getStyle('E11')->getNumberFormat()->getFormatCode());
+
+        // Static computed numbers, never formulas.
+        $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
+        $this->assertStringNotContainsString('<f>', $abusoPart);
+        $this->assertStringContainsString('<c r="D11" s="8"><v>0.375</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="E11" s="8"><v>0.5</v></c>', $abusoPart);
+
+        @unlink($path);
+    }
+
     public function test_raw_data_has_exactly_the_display_columns_and_no_meta_keys(): void
     {
         $seed = $this->seedAnsweredAssessment();
