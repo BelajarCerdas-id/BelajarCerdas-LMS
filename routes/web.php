@@ -391,6 +391,8 @@ Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class, EnsureSchoolF
         Route::get('/lms/{role}/abuso/options', [AbusoController::class, 'options'])->name('lms.office.abuso.options');
         Route::get('/lms/{role}/abuso/data', [AbusoController::class, 'data'])->name('lms.office.abuso.data');
         Route::get('/lms/{role}/abuso/export', [AbusoController::class, 'export'])->name('lms.office.abuso.export');
+        Route::get('/lms/{role}/abuso/export/stream', [AbusoController::class, 'exportStream'])->name('lms.office.abuso.export.stream');
+        Route::get('/lms/{role}/abuso/download/{token}', [AbusoController::class, 'downloadExport'])->name('lms.office.abuso.download');
 
         // =========================================================
         // ROUTES SYLLABUS-SERVICES

@@ -14,17 +14,21 @@ use App\Models\LmsQuestionOption;
 use App\Models\Mapel;
 use App\Models\OfficeProfile;
 use App\Models\SchoolAssessment;
+use App\Models\SchoolAssessmentComposition;
 use App\Models\SchoolAssessmentQuestion;
 use App\Models\SchoolAssessmentType;
 use App\Models\SchoolClass;
 use App\Models\SchoolPartner;
 use App\Models\SchoolStaffProfile;
 use App\Models\StudentAssessmentAnswer;
+use App\Models\StudentAssessmentComposition;
 use App\Models\StudentProfile;
 use App\Models\SubBab;
 use App\Models\UserAccount;
 use App\Services\LMS\Abuso\AbusoAnswerReportService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 use ZipArchive;
@@ -186,8 +190,14 @@ class AbusoAnswerReportTest extends TestCase
     /**
      * @param  array<int, array{key: string, correct?: bool, extra?: array|null}>  $options
      */
-    private function addQuestion(array $seed, string $type, array $options, float $weight): SchoolAssessmentQuestion
-    {
+    private function addQuestion(
+        array $seed,
+        string $type,
+        array $options,
+        float $weight,
+        ?int $sacId = null,
+        ?SchoolAssessment $assessment = null
+    ): SchoolAssessmentQuestion {
         $bank = LmsQuestionBank::create([
             'user_id' => $seed['admin']->id,
             'kurikulum_id' => $seed['kurikulum']->id,
@@ -215,17 +225,24 @@ class AbusoAnswerReportTest extends TestCase
         }
 
         return SchoolAssessmentQuestion::create([
-            'school_assessment_id' => $seed['assessment']->id,
+            'school_assessment_id' => ($assessment ?? $seed['assessment'])->id,
             'question_bank_id' => $bank->id,
             'question_weight' => $weight,
+            'sac_id' => $sacId,
         ]);
     }
 
-    private function addAnswer(array $seed, SchoolAssessmentQuestion $question, $answerValue, float $score, array $extra = []): StudentAssessmentAnswer
-    {
+    private function addAnswer(
+        array $seed,
+        SchoolAssessmentQuestion $question,
+        $answerValue,
+        float $score,
+        array $extra = [],
+        ?SchoolAssessment $assessment = null
+    ): StudentAssessmentAnswer {
         return StudentAssessmentAnswer::create(array_merge([
             'student_id' => $seed['student']->id,
-            'school_assessment_id' => $seed['assessment']->id,
+            'school_assessment_id' => ($assessment ?? $seed['assessment'])->id,
             'school_assessment_question_id' => $question->id,
             'answer_value' => $answerValue,
             'question_score' => $score,
@@ -462,8 +479,26 @@ class AbusoAnswerReportTest extends TestCase
 
         $this->actingAs($seed['admin']);
 
+        $tmpDir = storage_path('app/tmp');
+        if (! is_dir($tmpDir)) {
+            @mkdir($tmpDir, 0775, true);
+        }
+
+        $staleFile = $tmpDir.DIRECTORY_SEPARATOR.'abuso-stale-'.uniqid().'.xlsx';
+        $freshFile = $tmpDir.DIRECTORY_SEPARATOR.'abuso-fresh-'.uniqid().'.zip';
+
+        file_put_contents($staleFile, 'stale');
+        file_put_contents($freshFile, 'fresh');
+        touch($staleFile, now()->subHours(3)->getTimestamp());
+        touch($freshFile, now()->getTimestamp());
+
         $combined = $this->get('/lms/administrator/abuso/export?mode=school&format=combined');
         $combined->assertOk();
+
+        // Opportunistic cleanup: >2h old files are stale, fresh ones stay.
+        $this->assertFileDoesNotExist($staleFile);
+        $this->assertFileExists($freshFile);
+        @unlink($freshFile);
         $this->assertStringContainsString('ABUSO', (string) $combined->headers->get('content-disposition'));
         $combinedPath = $combined->baseResponse->getFile()->getPathname();
         $this->assertFileExists($combinedPath);
@@ -700,5 +735,470 @@ class AbusoAnswerReportTest extends TestCase
 
         $this->getJson('/lms/administrator/abuso/export?mode=school&school_id=999999')
             ->assertStatus(422);
+    }
+
+    private function expectedAbusoRow(array $overrides): array
+    {
+        $row = [
+            'Sekolah' => 'SMA Abuso Test',
+            'NPSN' => '12345678',
+            'Assessment' => 'UTS Abuso',
+            'Kategori' => 'main',
+            'Mapel' => 'Matematika',
+            'Kelas' => '10-A',
+            'Tahun Ajaran' => '2026/2027',
+            'Guru' => 'Guru Abuso',
+            'Nama Siswa' => 'Siswa Abuso',
+            'NISN' => '99887766',
+            'No Soal' => 1,
+            'Tipe Soal' => 'MCQ',
+            'Jawaban Siswa' => 'A',
+            'Kunci Jawaban' => 'A',
+            'Skor' => 2.0,
+            'Bobot' => 2.0,
+            'Status' => 'Benar',
+            'Status Jawaban' => 'submitted',
+            'Status Penilaian' => '',
+            'Diperbarui' => '2026-01-02 03:04',
+        ];
+
+        return array_merge($row, $overrides);
+    }
+
+    private function blankExpectedRow(array $overrides): array
+    {
+        return $this->expectedAbusoRow(array_merge([
+            'Jawaban Siswa' => '',
+            'Skor' => '',
+            'Status' => 'Kosong',
+            'Status Jawaban' => '',
+            'Status Penilaian' => '',
+            'Diperbarui' => '',
+        ], $overrides));
+    }
+
+    public function test_batched_rows_match_composition_and_remedial_expectations(): void
+    {
+        $seed = $this->seedData();
+        $main = $seed['assessment'];
+
+        $composition = SchoolAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'composition_name' => 'Paket 1',
+        ]);
+
+        // q1 is offered through the composition; q2 is not offered but answered
+        // by the remedial child from the parent pool.
+        $q1 = $this->addQuestion($seed, 'MCQ', [
+            ['key' => 'A', 'correct' => true],
+            ['key' => 'B', 'correct' => false],
+        ], 2, $composition->id);
+
+        $q2 = $this->addQuestion($seed, 'MCQ', [
+            ['key' => 'A', 'correct' => false],
+            ['key' => 'B', 'correct' => true],
+        ], 2);
+
+        StudentAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'sac_id' => $composition->id,
+            'user_id' => $seed['student']->id,
+        ]);
+
+        $mainAnswer = $this->addAnswer($seed, $q1, 'A', 2);
+
+        $remedial = SchoolAssessment::create([
+            'user_id' => $seed['teacher']->id,
+            'school_partner_id' => $seed['partner']->id,
+            'school_class_id' => $seed['class']->id,
+            'mapel_id' => $seed['mapel']->id,
+            'assessment_type_id' => $seed['type']->id,
+            'assessment_category' => 'remedial',
+            'parent_assessment_id' => $main->id,
+            'title' => 'Remedial',
+            'semester' => 1,
+            'duration' => 60,
+            'start_date' => now()->subDay(),
+            'end_date' => now()->addDay(),
+        ]);
+
+        $remedialAnswer = $this->addAnswer($seed, $q2, 'B', 2, [], $remedial);
+
+        DB::table('student_assessment_answers')->where('id', $mainAnswer->id)
+            ->update(['updated_at' => '2026-01-02 03:04:00']);
+        DB::table('student_assessment_answers')->where('id', $remedialAnswer->id)
+            ->update(['updated_at' => '2026-01-02 03:04:00']);
+
+        $progress = [];
+
+        $rows = iterator_to_array(app(AbusoAnswerReportService::class)->rows(
+            ['mode' => 'school', 'school_id' => $seed['partner']->id],
+            function (int $processed, int $total) use (&$progress): void {
+                $progress[] = [$processed, $total];
+            },
+            2
+        ), false);
+
+        $expected = [
+            $this->expectedAbusoRow([]),
+            $this->blankExpectedRow([
+                'Assessment' => 'Remedial',
+                'Kategori' => 'remedial',
+            ]),
+            $this->expectedAbusoRow([
+                'Assessment' => 'Remedial',
+                'Kategori' => 'remedial',
+                'No Soal' => 2,
+                'Jawaban Siswa' => 'B',
+                'Kunci Jawaban' => 'B',
+            ]),
+        ];
+
+        $this->assertSame($expected, $rows);
+        $this->assertSame([[1, 2], [2, 2]], $progress);
+    }
+
+    public function test_batched_rows_use_few_queries_for_many_assessments(): void
+    {
+        $seed = $this->seedData();
+        $seed['assessment']->delete();
+
+        for ($index = 1; $index <= 25; $index++) {
+            $assessment = SchoolAssessment::create([
+                'user_id' => $seed['teacher']->id,
+                'school_partner_id' => $seed['partner']->id,
+                'school_class_id' => $seed['class']->id,
+                'mapel_id' => $seed['mapel']->id,
+                'assessment_type_id' => $seed['type']->id,
+                'assessment_category' => 'main',
+                'title' => 'Batch '.$index,
+                'semester' => 1,
+                'duration' => 60,
+                'start_date' => now()->subDay(),
+                'end_date' => now()->addDay(),
+            ]);
+
+            $question = $this->addQuestion($seed, 'MCQ', [
+                ['key' => 'A', 'correct' => true],
+                ['key' => 'B', 'correct' => false],
+            ], 2, null, $assessment);
+
+            $this->addAnswer($seed, $question, 'A', 2, [], $assessment);
+        }
+
+        $queries = 0;
+
+        DB::listen(function () use (&$queries): void {
+            $queries++;
+        });
+
+        $rows = 0;
+
+        foreach (app(AbusoAnswerReportService::class)->rows([
+            'mode' => 'school',
+            'school_id' => $seed['partner']->id,
+        ], null, 25) as $row) {
+            $rows++;
+        }
+
+        $this->assertSame(25, $rows);
+        $this->assertGreaterThan(0, $queries);
+        $this->assertLessThan(80, $queries, 'batched rows must not run per-assessment queries');
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function sseEvents(string $body): array
+    {
+        $events = [];
+
+        foreach (preg_split('/\r?\n\r?\n/', trim($body)) as $block) {
+            foreach (explode("\n", $block) as $line) {
+                $line = trim($line);
+
+                if (! str_starts_with($line, 'data:')) {
+                    continue;
+                }
+
+                $decoded = json_decode(trim(substr($line, 5)), true);
+
+                if (is_array($decoded)) {
+                    $events[] = $decoded;
+                }
+            }
+        }
+
+        return $events;
+    }
+
+    private function tokenFromDownloadUrl(string $url): string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+
+        $this->assertMatchesRegularExpression('#/abuso/download/([a-f0-9]{32})$#', $path);
+
+        preg_match('#/abuso/download/([a-f0-9]{32})$#', $path, $matches);
+
+        return $matches[1];
+    }
+
+    public function test_sse_combined_stream_reports_progress_and_download(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $this->actingAs($seed['admin']);
+
+        $response = $this->get('/lms/administrator/abuso/export/stream?mode=school&format=combined');
+
+        $response->assertOk();
+        $this->assertStringStartsWith('text/event-stream', (string) $response->headers->get('content-type'));
+        $this->assertStringContainsString('no-transform', (string) $response->headers->get('cache-control'));
+        $this->assertStringNotContainsString('no-store', (string) $response->headers->get('cache-control'));
+        $response->assertHeader('x-accel-buffering', 'no');
+
+        $events = $this->sseEvents($response->streamedContent());
+
+        $this->assertSame('preparing', $events[0]['stage']);
+        $this->assertSame(0, $events[0]['processed']);
+        $this->assertSame(1, $events[0]['total']);
+        $this->assertSame(0, $events[0]['percent']);
+
+        $exporting = array_values(array_filter($events, fn ($event) => $event['stage'] === 'exporting'));
+        $this->assertNotEmpty($exporting);
+
+        $previousPercent = -1;
+
+        foreach ($exporting as $event) {
+            $this->assertGreaterThanOrEqual($previousPercent, $event['percent']);
+            $this->assertGreaterThanOrEqual(0, $event['percent']);
+            $this->assertLessThanOrEqual(99, $event['percent']);
+            $this->assertGreaterThanOrEqual(1, $event['processed']);
+            $previousPercent = $event['percent'];
+        }
+
+        $done = end($events);
+        $this->assertSame('done', $done['stage']);
+        $this->assertSame(100, $done['percent']);
+        $this->assertStringEndsWith('.xlsx', $done['name']);
+        $this->assertStringContainsString('/abuso/download/', $done['download']);
+
+        $token = $this->tokenFromDownloadUrl($done['download']);
+        $this->assertTrue(Cache::has('abuso_export:'.$token));
+
+        $download = $this->get((string) parse_url($done['download'], PHP_URL_PATH));
+        $download->assertOk();
+        $this->assertStringContainsString('spreadsheetml', (string) $download->headers->get('content-type'));
+        $this->assertStringContainsString('.xlsx', (string) $download->headers->get('content-disposition'));
+
+        $path = $download->baseResponse->getFile()->getPathname();
+        $sheet = IOFactory::load($path)->getActiveSheet()->toArray(null, false, false, false);
+
+        $this->assertSame(AbusoAnswerReportService::COLUMNS, $sheet[0]);
+        $this->assertCount(6, $sheet);
+
+        @unlink($path);
+        $this->assertFalse(Cache::has('abuso_export:'.$token));
+    }
+
+    public function test_sse_individual_stream_downloads_valid_zip(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $this->actingAs($seed['admin']);
+
+        $response = $this->get('/lms/administrator/abuso/export/stream?mode=school&format=individual');
+
+        $response->assertOk();
+        $this->assertStringStartsWith('text/event-stream', (string) $response->headers->get('content-type'));
+
+        $events = $this->sseEvents($response->streamedContent());
+        $done = end($events);
+
+        $this->assertSame('done', $done['stage']);
+        $this->assertStringEndsWith('.zip', $done['name']);
+
+        $token = $this->tokenFromDownloadUrl($done['download']);
+        $download = $this->get((string) parse_url($done['download'], PHP_URL_PATH));
+
+        $download->assertOk();
+        $download->assertHeader('content-type', 'application/zip');
+
+        $zipPath = $download->baseResponse->getFile()->getPathname();
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($zipPath) === true);
+
+        $inner = $zip->getFromName('ABUSO-school-SMA-Abuso-Test.xlsx');
+        $zip->close();
+        $this->assertNotFalse($inner);
+
+        $innerPath = tempnam(sys_get_temp_dir(), 'abuso-sse-inner-');
+        file_put_contents($innerPath, $inner);
+
+        $innerZip = new ZipArchive;
+        $this->assertTrue($innerZip->open($innerPath) === true);
+        $this->assertNotFalse($innerZip->locateName('xl/workbook.xml'));
+        $innerZip->close();
+
+        @unlink($innerPath);
+        @unlink($zipPath);
+        $this->assertFalse(Cache::has('abuso_export:'.$token));
+    }
+
+    public function test_sse_zero_groups_returns_single_error_event(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $this->actingAs($seed['admin']);
+
+        $response = $this->get('/lms/administrator/abuso/export/stream?mode=school&school_id=999999');
+
+        $response->assertOk();
+        $this->assertStringStartsWith('text/event-stream', (string) $response->headers->get('content-type'));
+
+        $events = $this->sseEvents($response->streamedContent());
+
+        $this->assertCount(1, $events);
+        $this->assertSame('error', $events[0]['stage']);
+        $this->assertArrayHasKey('message', $events[0]);
+        $this->assertStringContainsString('Tidak ada data', $events[0]['message']);
+    }
+
+    public function test_sse_endpoints_are_admin_only(): void
+    {
+        $seed = $this->seedData();
+        $this->actingAs($seed['teacher']);
+
+        $this->get('/lms/administrator/abuso/export/stream?mode=school')->assertForbidden();
+        $this->get('/lms/administrator/abuso/download/'.str_repeat('a', 32))->assertForbidden();
+    }
+
+    public function test_download_rejects_invalid_foreign_or_missing_tokens(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $this->actingAs($seed['admin']);
+
+        $this->get('/lms/administrator/abuso/download/not-a-token')->assertNotFound();
+        $this->get('/lms/administrator/abuso/download/'.str_repeat('a', 32))->assertNotFound();
+
+        $foreignToken = 'b'.str_repeat('0', 31);
+
+        Cache::put('abuso_export:'.$foreignToken, [
+            'path' => __FILE__,
+            'name' => 'x.xlsx',
+            'user_id' => $seed['admin']->id + 1,
+        ], now()->addMinute());
+
+        $this->get('/lms/administrator/abuso/download/'.$foreignToken)->assertNotFound();
+        $this->assertTrue(Cache::has('abuso_export:'.$foreignToken));
+
+        $expiredToken = 'c'.str_repeat('0', 31);
+
+        Cache::put('abuso_export:'.$expiredToken, [
+            'path' => __FILE__,
+            'name' => 'x.xlsx',
+            'user_id' => $seed['admin']->id,
+        ], now()->subMinute());
+
+        $this->get('/lms/administrator/abuso/download/'.$expiredToken)->assertNotFound();
+    }
+
+    /**
+     * @param  array<string, mixed>  $done
+     */
+    private function discardStreamedExport(array $done): void
+    {
+        if (! isset($done['download'])) {
+            return;
+        }
+
+        $token = $this->tokenFromDownloadUrl($done['download']);
+
+        Cache::forget('abuso_export:'.$token);
+        @unlink(storage_path('app/tmp/abuso-'.$token.'.xlsx'));
+        @unlink(storage_path('app/tmp/abuso-'.$token.'.zip'));
+    }
+
+    public function test_sse_combined_progress_counts_assessments_without_answers(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+
+        // Beta has an assessment but zero answers: groups() drops it, rows()
+        // still visits it. Progress must use the rows() count.
+        $beta = SchoolPartner::create([
+            'nama_sekolah' => 'SMA Beta Kosong',
+            'npsn' => '11112222',
+            'kepsek_id' => $seed['admin']->id,
+            'jenjang_sekolah' => 'SMA',
+        ]);
+
+        SchoolAssessment::create([
+            'user_id' => $seed['teacher']->id,
+            'school_partner_id' => $beta->id,
+            'school_class_id' => $seed['class']->id,
+            'mapel_id' => $seed['mapel']->id,
+            'assessment_type_id' => $seed['type']->id,
+            'assessment_category' => 'main',
+            'title' => 'Beta Tanpa Jawaban',
+            'semester' => 1,
+            'duration' => 60,
+            'start_date' => now()->subDay(),
+            'end_date' => now()->addDay(),
+        ]);
+
+        $this->actingAs($seed['admin']);
+
+        $response = $this->get('/lms/administrator/abuso/export/stream?mode=school&format=combined');
+        $response->assertOk();
+
+        $events = $this->sseEvents($response->streamedContent());
+
+        $this->assertSame('preparing', $events[0]['stage']);
+        $this->assertSame(2, $events[0]['total']);
+
+        $exporting = array_values(array_filter($events, fn ($event) => $event['stage'] === 'exporting'));
+        $this->assertNotEmpty($exporting);
+
+        $previousPercent = -1;
+
+        foreach ($exporting as $event) {
+            $this->assertLessThanOrEqual($event['total'], $event['processed']);
+            $this->assertGreaterThanOrEqual($previousPercent, $event['percent']);
+            $this->assertGreaterThanOrEqual(0, $event['percent']);
+            $this->assertLessThanOrEqual(99, $event['percent']);
+            $previousPercent = $event['percent'];
+        }
+
+        $lastExporting = end($exporting);
+        $this->assertSame(2, $lastExporting['processed']);
+        $this->assertSame(2, $lastExporting['total']);
+
+        $done = end($events);
+        $this->assertSame('done', $done['stage']);
+        $this->assertSame(100, $done['percent']);
+        $this->discardStreamedExport($done);
+
+        // Searched combined walks only the matching groups: total stays 1.
+        $searched = $this->get('/lms/administrator/abuso/export/stream?mode=school&format=combined&search=SMA%20Abuso%20Test');
+        $searched->assertOk();
+        $searchedEvents = $this->sseEvents($searched->streamedContent());
+        $this->assertSame(1, $searchedEvents[0]['total']);
+
+        $searchedExporting = array_values(array_filter($searchedEvents, fn ($event) => $event['stage'] === 'exporting'));
+        $lastSearched = end($searchedExporting);
+        $this->assertSame(1, $lastSearched['processed']);
+        $this->assertSame(1, $lastSearched['total']);
+        $this->assertSame('done', end($searchedEvents)['stage']);
+        $this->discardStreamedExport(end($searchedEvents));
+
+        // Individual ZIP accumulates group counts: one answered group, total 1.
+        $individual = $this->get('/lms/administrator/abuso/export/stream?mode=school&format=individual');
+        $individual->assertOk();
+        $individualEvents = $this->sseEvents($individual->streamedContent());
+        $this->assertSame(1, $individualEvents[0]['total']);
+
+        $individualExporting = array_values(array_filter($individualEvents, fn ($event) => $event['stage'] === 'exporting'));
+        $lastIndividual = end($individualExporting);
+        $this->assertSame(1, $lastIndividual['processed']);
+        $this->assertSame(1, $lastIndividual['total']);
+        $this->assertSame('done', end($individualEvents)['stage']);
+        $this->discardStreamedExport(end($individualEvents));
     }
 }

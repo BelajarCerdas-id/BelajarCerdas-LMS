@@ -23,6 +23,7 @@
     var optionsUrl = root.dataset.optionsUrl || '';
     var dataUrl = root.dataset.dataUrl || '';
     var exportUrl = root.dataset.exportUrl || '';
+    var streamUrl = root.dataset.exportStreamUrl || '';
 
     var state = {
         mode: root.dataset.mode || 'school',
@@ -36,7 +37,10 @@
         options: null,
         optionsLoaded: false,
         loading: false,
-        controller: null
+        controller: null,
+        exporting: false,
+        exportToken: 0,
+        exportSource: null
     };
 
     var els = {
@@ -58,7 +62,14 @@
         prev: document.getElementById('abuso-prev'),
         next: document.getElementById('abuso-next'),
         exportCombined: document.getElementById('abuso-export-combined'),
-        exportIndividual: document.getElementById('abuso-export-individual')
+        exportIndividual: document.getElementById('abuso-export-individual'),
+        exportOverlay: document.getElementById('abuso-export-overlay'),
+        exportStatus: document.getElementById('abuso-export-status'),
+        exportBar: document.getElementById('abuso-export-bar'),
+        exportPercent: document.getElementById('abuso-export-percent'),
+        exportCount: document.getElementById('abuso-export-count'),
+        exportFilename: document.getElementById('abuso-export-filename'),
+        exportCancel: document.getElementById('abuso-export-cancel')
     };
 
     var searchTimer = null;
@@ -451,7 +462,7 @@
     }
 
     function syncExportButtons() {
-        var disabled = state.groupCount === 0;
+        var disabled = state.exporting || state.groupCount === 0;
         if (els.exportCombined) {
             els.exportCombined.disabled = disabled;
         }
@@ -527,51 +538,229 @@
      * EXPORT
      * ------------------------------------------- */
 
-    function buildExportUrl(overrides) {
+    function buildExportParams(overrides) {
         var options = overrides || {};
         var mode = options.mode || state.mode;
         var schoolId = options.schoolId !== undefined ? options.schoolId : state.schoolId;
         var groupId = options.groupId !== undefined ? options.groupId : state.groupId;
         var includeSearch = options.includeSearch !== false;
 
-        var url = new URL(exportUrl, window.location.origin);
-        url.searchParams.set('mode', mode);
+        var params = new URLSearchParams();
+        params.set('mode', mode);
         if (schoolId && schoolId !== 'all') {
-            url.searchParams.set('school_id', schoolId);
+            params.set('school_id', schoolId);
         }
         if (mode !== 'school' && groupId) {
-            url.searchParams.set('group_id', groupId);
+            params.set('group_id', groupId);
         }
         if (includeSearch && state.search) {
-            url.searchParams.set('search', state.search);
+            params.set('search', state.search);
         }
-        url.searchParams.set('format', options.format || 'combined');
+        params.set('format', options.format || 'combined');
+        return params;
+    }
+
+    function buildExportUrl(overrides) {
+        var url = new URL(exportUrl, window.location.origin);
+        var params = buildExportParams(overrides);
+        params.forEach(function (value, key) {
+            url.searchParams.set(key, value);
+        });
         return url.toString();
     }
 
-    function flashDownloadState(button, labelSelector) {
-        if (!button) {
+    /* -- export progress overlay -- */
+
+    function showExportOverlay() {
+        if (!els.exportOverlay) {
             return;
         }
-        var label = button.querySelector(labelSelector);
-        if (!label) {
-            return;
-        }
-        var original = label.textContent;
-        label.textContent = 'Menyiapkan file...';
-        button.disabled = true;
-        window.setTimeout(function () {
-            label.textContent = original;
-            button.disabled = state.groupCount === 0;
-        }, 2000);
+        els.exportOverlay.classList.remove('hidden');
+        els.exportOverlay.classList.add('flex');
     }
 
-    function startExport(button, overrides, labelSelector) {
-        if (!exportUrl) {
+    function hideExportOverlay() {
+        if (!els.exportOverlay) {
             return;
         }
-        flashDownloadState(button, labelSelector);
-        window.location.assign(buildExportUrl(overrides));
+        els.exportOverlay.classList.add('hidden');
+        els.exportOverlay.classList.remove('flex');
+    }
+
+    function resetExportProgress() {
+        if (els.exportBar) {
+            els.exportBar.style.width = '0%';
+        }
+        if (els.exportPercent) {
+            els.exportPercent.textContent = '0%';
+        }
+        if (els.exportCount) {
+            els.exportCount.textContent = '0 dari 0';
+        }
+        if (els.exportFilename) {
+            els.exportFilename.textContent = '';
+            els.exportFilename.classList.add('hidden');
+        }
+    }
+
+    function setExportProgress(percent, processed, total) {
+        var value = Number(percent);
+        if (!isFinite(value)) {
+            value = 0;
+        }
+        value = Math.max(0, Math.min(100, value));
+        if (els.exportBar) {
+            els.exportBar.style.width = value + '%';
+        }
+        if (els.exportPercent) {
+            els.exportPercent.textContent = value + '%';
+        }
+        if (els.exportCount) {
+            els.exportCount.textContent = formatNumber(processed) + ' dari ' + formatNumber(total);
+        }
+    }
+
+    function closeExportStream() {
+        if (!state.exportSource) {
+            return;
+        }
+        try {
+            state.exportSource.close();
+        } catch (error) {
+            // Closing an already-closed EventSource is harmless.
+        }
+        state.exportSource = null;
+    }
+
+    function finishExport(delay, token) {
+        closeExportStream();
+        var wait = typeof delay === 'number' ? delay : 0;
+        window.setTimeout(function () {
+            if (state.exportToken !== token) {
+                return;
+            }
+            state.exporting = false;
+            syncExportButtons();
+            hideExportOverlay();
+        }, wait);
+    }
+
+    function cancelExport() {
+        state.exportToken += 1;
+        state.exporting = false;
+        closeExportStream();
+        syncExportButtons();
+        hideExportOverlay();
+    }
+
+    function startExport(overrides) {
+        if (state.exporting || (!streamUrl && !exportUrl)) {
+            return;
+        }
+        var token = state.exportToken + 1;
+        state.exportToken = token;
+        state.exporting = true;
+        syncExportButtons();
+        resetExportProgress();
+        if (els.exportStatus) {
+            els.exportStatus.textContent = 'Menyiapkan data export...';
+        }
+        showExportOverlay();
+
+        // Fallback for browsers without EventSource: plain download, no progress.
+        if (!streamUrl || typeof window.EventSource === 'undefined') {
+            window.location.assign(buildExportUrl(overrides));
+            finishExport(1500, token);
+            return;
+        }
+
+        var params = buildExportParams(overrides);
+        var source = new EventSource(streamUrl + '?' + params.toString());
+        state.exportSource = source;
+        var settled = false;
+
+        source.onmessage = function (event) {
+            if (state.exportToken !== token) {
+                return;
+            }
+
+            var payload;
+            try {
+                payload = JSON.parse(event.data);
+            } catch (error) {
+                return;
+            }
+            if (!payload || typeof payload !== 'object') {
+                return;
+            }
+
+            if (payload.stage === 'preparing') {
+                if (els.exportStatus) {
+                    els.exportStatus.textContent = 'Menyiapkan data export...';
+                }
+                setExportProgress(payload.percent, payload.processed, payload.total);
+                return;
+            }
+
+            if (payload.stage === 'exporting') {
+                if (els.exportStatus) {
+                    els.exportStatus.textContent = 'Memproses ' + formatNumber(payload.processed) +
+                        ' dari ' + formatNumber(payload.total) + ' assessment...';
+                }
+                setExportProgress(payload.percent, payload.processed, payload.total);
+                return;
+            }
+
+            if (payload.stage === 'done') {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                closeExportStream();
+
+                if (els.exportBar) {
+                    els.exportBar.style.width = '100%';
+                }
+                if (els.exportPercent) {
+                    els.exportPercent.textContent = '100%';
+                }
+                if (els.exportStatus) {
+                    els.exportStatus.textContent = 'Selesai. Mengunduh file...';
+                }
+                if (els.exportFilename && payload.name) {
+                    var fileName = String(payload.name);
+                    els.exportFilename.textContent = fileName;
+                    els.exportFilename.title = fileName;
+                    els.exportFilename.classList.remove('hidden');
+                }
+
+                if (payload.download) {
+                    window.location.assign(String(payload.download));
+                }
+                finishExport(1500, token);
+                return;
+            }
+
+            if (payload.stage === 'error') {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                closeExportStream();
+                showAlert('error', String(payload.message || 'Export gagal diproses. Silakan coba lagi.'));
+                finishExport(1500, token);
+            }
+        };
+
+        source.onerror = function () {
+            if (settled || state.exportToken !== token) {
+                return;
+            }
+            settled = true;
+            closeExportStream();
+            showAlert('error', 'Koneksi export terputus. Silakan coba lagi.');
+            finishExport(1500, token);
+        };
     }
 
     /* ---------------------------------------------
@@ -661,7 +850,7 @@
                 if (state.groupCount === 0) {
                     return;
                 }
-                startExport(this, { format: 'combined' }, '.abuso-btn-label');
+                startExport({ format: 'combined' });
             });
         }
 
@@ -670,7 +859,13 @@
                 if (state.groupCount === 0) {
                     return;
                 }
-                startExport(this, { format: 'individual' }, '.abuso-btn-label');
+                startExport({ format: 'individual' });
+            });
+        }
+
+        if (els.exportCancel) {
+            els.exportCancel.addEventListener('click', function () {
+                cancelExport();
             });
         }
 
@@ -680,12 +875,12 @@
                 if (!button) {
                     return;
                 }
-                startExport(button, {
+                startExport({
                     schoolId: button.dataset.schoolId,
                     groupId: button.dataset.groupId,
                     format: 'combined',
                     includeSearch: false
-                }, '.abuso-row-label');
+                });
             });
         }
     }

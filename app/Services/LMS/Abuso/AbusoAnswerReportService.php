@@ -198,70 +198,192 @@ class AbusoAnswerReportService
     /**
      * One row per answered/offered student+question pair.
      *
+     * Assessments are processed in id-ascending chunks so the per-assessment
+     * N+1 queries collapse into a handful of set queries per chunk. Rows and
+     * their order are identical to the old per-assessment implementation.
+     *
+     * @param  callable(int, int): void|null  $onAssessment  called after each assessment's rows are yielded
      * @return Iterator<int, array<string, mixed>>
      */
-    public function rows(array $scope): Iterator
+    public function rows(array $scope, ?callable $onAssessment = null, ?int $totalAssessments = null): Iterator
     {
-        $assessments = $this->assessmentQuery($scope)->lazy(100);
+        $total = $totalAssessments;
 
-        foreach ($assessments as $assessment) {
-            yield from $this->rowsForAssessment($assessment);
+        if ($onAssessment !== null && $total === null) {
+            $total = $this->assessmentQuery($scope)->count();
+        }
+
+        $total ??= 0;
+        $query = $this->assessmentQuery($scope);
+        $chunkSize = 20;
+        $page = 1;
+        $processed = 0;
+
+        while (true) {
+            $assessments = (clone $query)->forPage($page, $chunkSize)->get();
+
+            if ($assessments->isEmpty()) {
+                return;
+            }
+
+            $prepared = $this->prepareChunk($assessments);
+
+            foreach ($assessments as $assessment) {
+                yield from $this->appendRowsForAssessment($assessment, $prepared);
+
+                $processed++;
+
+                if ($onAssessment !== null) {
+                    $onAssessment($processed, $total);
+                }
+            }
+
+            $page++;
         }
     }
 
     /**
-     * @return \Generator<int, array<string, mixed>>
+     * Number of assessments rows() will iterate for this scope (including
+     * assessments whose answers are empty). One query.
      */
-    private function rowsForAssessment(SchoolAssessment $assessment): \Generator
+    public function countAssessments(array $scope): int
     {
-        $realAssessmentId = $this->resolveQuestionPoolAssessmentId($assessment);
+        return (int) $this->assessmentQuery($scope)->count();
+    }
 
-        $questionMap = $realAssessmentId !== null
-            ? $this->loadQuestionMap($realAssessmentId)
-            : [];
+    /**
+     * Batch-load everything one chunk of assessments needs.
+     *
+     * @param  Collection<int, SchoolAssessment>  $assessments
+     * @return array<string, mixed>
+     */
+    private function prepareChunk(Collection $assessments): array
+    {
+        $assessmentIds = [];
 
-        $hasComposition = $realAssessmentId !== null
-            && SchoolAssessmentComposition::where('school_assessment_id', $realAssessmentId)->exists();
+        foreach ($assessments as $assessment) {
+            $assessmentIds[] = (int) $assessment->id;
+        }
 
+        $ownQuestionIds = SchoolAssessmentQuestion::query()
+            ->whereIn('school_assessment_id', $assessmentIds)
+            ->distinct()
+            ->pluck('school_assessment_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $hasOwnQuestions = array_fill_keys($ownQuestionIds, true);
+
+        /** @var array<int, int|null> $poolByAssessment */
+        $poolByAssessment = [];
+        $poolIds = [];
+
+        foreach ($assessments as $assessment) {
+            $assessmentId = (int) $assessment->id;
+
+            if (isset($hasOwnQuestions[$assessmentId])) {
+                $poolId = $assessmentId;
+            } elseif ($assessment->parent_assessment_id !== null) {
+                $poolId = (int) $assessment->parent_assessment_id;
+            } else {
+                $poolId = null;
+            }
+
+            $poolByAssessment[$assessmentId] = $poolId;
+
+            if ($poolId !== null) {
+                $poolIds[$poolId] = true;
+            }
+        }
+
+        $poolIds = array_keys($poolIds);
+
+        /** @var array<int, array<int, SchoolAssessmentQuestion>> $questionMaps */
+        $questionMaps = [];
+
+        if (! empty($poolIds)) {
+            $questions = SchoolAssessmentQuestion::query()
+                ->with($this->questionRelations())
+                ->whereIn('school_assessment_id', $poolIds)
+                ->get();
+
+            foreach ($questions as $question) {
+                $questionMaps[(int) $question->school_assessment_id][(int) $question->id] = $question;
+            }
+        }
+
+        $hasComposition = [];
+        $compositionByPool = [];
+
+        if (! empty($poolIds)) {
+            $compositionAssessmentIds = SchoolAssessmentComposition::query()
+                ->whereIn('school_assessment_id', $poolIds)
+                ->pluck('school_assessment_id')
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->all();
+
+            foreach ($compositionAssessmentIds as $poolId) {
+                $hasComposition[$poolId] = true;
+            }
+
+            $compositionRows = StudentAssessmentComposition::query()
+                ->whereIn('school_assessment_id', $poolIds)
+                ->get(['school_assessment_id', 'user_id', 'sac_id']);
+
+            foreach ($compositionRows as $composition) {
+                $compositionByPool[(int) $composition->school_assessment_id][(int) $composition->user_id] = (int) $composition->sac_id;
+            }
+        }
+
+        // Offered questions are precomputed once per pool, before any missing
+        // question is hydrated, exactly like the per-assessment version.
         $offeredByStudent = [];
         $legacyOffered = [];
 
-        if ($hasComposition) {
-            $questionsBySac = [];
-            foreach ($questionMap as $questionId => $question) {
-                if ($question->sac_id !== null) {
-                    $questionsBySac[(int) $question->sac_id][] = (int) $questionId;
+        foreach ($poolIds as $poolId) {
+            $questionMap = $questionMaps[$poolId] ?? [];
+
+            if (! empty($hasComposition[$poolId])) {
+                $questionsBySac = [];
+
+                foreach ($questionMap as $questionId => $question) {
+                    if ($question->sac_id !== null) {
+                        $questionsBySac[(int) $question->sac_id][] = (int) $questionId;
+                    }
                 }
+
+                $offeredByStudent[$poolId] = [];
+
+                foreach ($compositionByPool[$poolId] ?? [] as $userId => $sacId) {
+                    $offeredByStudent[$poolId][$userId] = $questionsBySac[$sacId] ?? [];
+                }
+
+                continue;
             }
 
-            $compositions = StudentAssessmentComposition::query()
-                ->where('school_assessment_id', $realAssessmentId)
-                ->get(['user_id', 'sac_id']);
-
-            foreach ($compositions as $composition) {
-                $offeredByStudent[(int) $composition->user_id] = $questionsBySac[(int) $composition->sac_id] ?? [];
-            }
-        } else {
             $legacyQuestions = [];
             $allQuestions = [];
 
             foreach ($questionMap as $questionId => $question) {
                 $allQuestions[] = (int) $questionId;
+
                 if ($question->sac_id === null) {
                     $legacyQuestions[] = (int) $questionId;
                 }
             }
 
-            $legacyOffered = ! empty($legacyQuestions) ? $legacyQuestions : $allQuestions;
+            $legacyOffered[$poolId] = ! empty($legacyQuestions) ? $legacyQuestions : $allQuestions;
         }
 
         $answers = StudentAssessmentAnswer::query()
-            ->where('school_assessment_id', $assessment->id)
+            ->whereIn('school_assessment_id', $assessmentIds)
             ->orderBy('student_id')
             ->orderBy('id')
             ->get([
                 'id',
                 'student_id',
+                'school_assessment_id',
                 'school_assessment_question_id',
                 'answer_value',
                 'question_score',
@@ -270,25 +392,120 @@ class AbusoAnswerReportService
                 'updated_at',
             ]);
 
-        if ($answers->isEmpty()) {
-            return;
-        }
-
-        /** @var array<int, array<int, StudentAssessmentAnswer>> $answersByStudent */
-        $answersByStudent = [];
+        /** @var array<int, array<int, array<int, StudentAssessmentAnswer>>> $answersByAssessment */
+        $answersByAssessment = [];
+        $studentIds = [];
 
         foreach ($answers as $answer) {
             // Duplicate (student, question) rows: the last id wins.
-            $answersByStudent[(int) $answer->student_id][(int) $answer->school_assessment_question_id] = $answer;
+            $answersByAssessment[(int) $answer->school_assessment_id][(int) $answer->student_id][(int) $answer->school_assessment_question_id] = $answer;
+            $studentIds[(int) $answer->student_id] = true;
         }
 
-        $this->hydrateMissingQuestions($questionMap, $answersByStudent);
+        $this->hydrateMissingQuestionsForChunk(
+            $assessments,
+            $answersByAssessment,
+            $poolByAssessment,
+            $questionMaps
+        );
 
-        $studentIds = array_keys($answersByStudent);
         $profiles = StudentProfile::query()
-            ->whereIn('user_id', $studentIds)
+            ->whereIn('user_id', array_keys($studentIds))
             ->get(['user_id', 'nama_lengkap', 'nisn'])
             ->keyBy('user_id');
+
+        return [
+            'poolByAssessment' => $poolByAssessment,
+            'questionMaps' => $questionMaps,
+            'hasComposition' => $hasComposition,
+            'offeredByStudent' => $offeredByStudent,
+            'legacyOffered' => $legacyOffered,
+            'answersByAssessment' => $answersByAssessment,
+            'profiles' => $profiles,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, SchoolAssessment>  $assessments
+     * @param  array<int, array<int, array<int, StudentAssessmentAnswer>>>  $answersByAssessment
+     * @param  array<int, int|null>  $poolByAssessment
+     * @param  array<int, array<int, SchoolAssessmentQuestion>>  $questionMaps
+     */
+    private function hydrateMissingQuestionsForChunk(
+        Collection $assessments,
+        array $answersByAssessment,
+        array $poolByAssessment,
+        array &$questionMaps
+    ): void {
+        $missingByPool = [];
+
+        foreach ($assessments as $assessment) {
+            $assessmentId = (int) $assessment->id;
+
+            if (empty($answersByAssessment[$assessmentId])) {
+                continue;
+            }
+
+            $poolKey = $poolByAssessment[$assessmentId] ?? 0;
+            $poolKey ??= 0;
+
+            foreach ($answersByAssessment[$assessmentId] as $studentAnswers) {
+                foreach (array_keys($studentAnswers) as $questionId) {
+                    if (! isset($questionMaps[$poolKey][$questionId])) {
+                        $missingByPool[$poolKey][$questionId] = true;
+                    }
+                }
+            }
+        }
+
+        if (empty($missingByPool)) {
+            return;
+        }
+
+        $missingIds = [];
+
+        foreach ($missingByPool as $questionIds) {
+            foreach ($questionIds as $questionId => $unused) {
+                $missingIds[$questionId] = true;
+            }
+        }
+
+        $questions = SchoolAssessmentQuestion::query()
+            ->with($this->questionRelations())
+            ->whereIn('id', array_keys($missingIds))
+            ->get();
+
+        foreach ($questions as $question) {
+            $questionId = (int) $question->id;
+
+            foreach ($missingByPool as $poolKey => $questionIds) {
+                if (isset($questionIds[$questionId])) {
+                    $questionMaps[$poolKey][$questionId] = $question;
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $prepared
+     * @return \Generator<int, array<string, mixed>>
+     */
+    private function appendRowsForAssessment(SchoolAssessment $assessment, array $prepared): \Generator
+    {
+        $assessmentId = (int) $assessment->id;
+        $answersByStudent = $prepared['answersByAssessment'][$assessmentId] ?? [];
+
+        if (empty($answersByStudent)) {
+            return;
+        }
+
+        $poolId = $prepared['poolByAssessment'][$assessmentId] ?? null;
+        $poolKey = $poolId ?? 0;
+        $questionMap = $prepared['questionMaps'][$poolKey] ?? [];
+        $hasComposition = $poolId !== null && ! empty($prepared['hasComposition'][$poolId]);
+        $offeredByStudent = $hasComposition ? ($prepared['offeredByStudent'][$poolId] ?? []) : [];
+        $legacyOffered = $hasComposition ? [] : ($prepared['legacyOffered'][$poolKey] ?? []);
+        $profiles = $prepared['profiles'];
 
         $schoolName = (string) ($assessment->SchoolPartner?->nama_sekolah ?? '');
         $npsn = (string) ($assessment->SchoolPartner?->npsn ?? '');
@@ -356,74 +573,6 @@ class AbusoAnswerReportService
                         : '',
                 ];
             }
-        }
-    }
-
-    /**
-     * Remedial/susulan children have no own questions; they use the parent pool.
-     */
-    private function resolveQuestionPoolAssessmentId(SchoolAssessment $assessment): ?int
-    {
-        $hasOwnQuestions = SchoolAssessmentQuestion::where('school_assessment_id', $assessment->id)->exists();
-
-        if ($hasOwnQuestions) {
-            return (int) $assessment->id;
-        }
-
-        return $assessment->parent_assessment_id !== null
-            ? (int) $assessment->parent_assessment_id
-            : null;
-    }
-
-    /**
-     * Options are loaded once per assessment, and only key/weight/correctness
-     * columns — never option text.
-     *
-     * @return array<int, SchoolAssessmentQuestion>
-     */
-    private function loadQuestionMap(int $assessmentId): array
-    {
-        $questions = SchoolAssessmentQuestion::query()
-            ->with($this->questionRelations())
-            ->where('school_assessment_id', $assessmentId)
-            ->get();
-
-        $map = [];
-
-        foreach ($questions as $question) {
-            $map[(int) $question->id] = $question;
-        }
-
-        return $map;
-    }
-
-    /**
-     * @param  array<int, SchoolAssessmentQuestion>  $questionMap
-     * @param  array<int, array<int, StudentAssessmentAnswer>>  $answersByStudent
-     */
-    private function hydrateMissingQuestions(array &$questionMap, array $answersByStudent): void
-    {
-        $missing = [];
-
-        foreach ($answersByStudent as $studentAnswers) {
-            foreach (array_keys($studentAnswers) as $questionId) {
-                if (! isset($questionMap[$questionId])) {
-                    $missing[$questionId] = true;
-                }
-            }
-        }
-
-        if (empty($missing)) {
-            return;
-        }
-
-        $questions = SchoolAssessmentQuestion::query()
-            ->with($this->questionRelations())
-            ->whereIn('id', array_keys($missing))
-            ->get();
-
-        foreach ($questions as $question) {
-            $questionMap[(int) $question->id] = $question;
         }
     }
 
