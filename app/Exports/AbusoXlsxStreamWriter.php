@@ -73,18 +73,10 @@ class AbusoXlsxStreamWriter
 
     private const STATUSES = ['Benar', 'Salah', 'Parsial', 'Kosong', 'Belum Dinilai'];
 
-    private const STATUS_ICONS = [
-        'Benar' => '✓',
-        'Salah' => '✗',
-        'Parsial' => '½',
-        'Kosong' => '○',
-        'Belum Dinilai' => '…',
-    ];
-
     /**
-     * Question score used by the ABUSO TOTAL row. A null value (Belum Dinilai)
-     * is excluded from the denominator; a question not offered to a student has
-     * no entry at all and is excluded too.
+     * Question score used by the ABUSO sheet and its TOTAL row. A null value
+     * (Belum Dinilai) is rendered as a blank cell and excluded from the
+     * denominator; a question not offered to a student has no entry at all.
      */
     private const STATUS_VALUES = [
         'Benar' => 1.0,
@@ -102,7 +94,7 @@ class AbusoXlsxStreamWriter
         'Belum Dinilai' => self::STYLE_ICON_BELUM,
     ];
 
-    private const LEGEND = '✓=1 · ½=0.5 · ✗=0 · ○=0 · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung)';
+    private const LEGEND = '1=Benar · 0.5=Parsial · 0=Salah/Kosong · kosong=Belum Dinilai · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung) · Ungu = soal essay';
 
     // --- cellXfs indexes -----------------------------------------------------
     private const STYLE_DEFAULT = 0;
@@ -148,6 +140,10 @@ class AbusoXlsxStreamWriter
     private const STYLE_NOTE = 21;
 
     private const STYLE_PERCENT_BOLD = 22;
+
+    private const STYLE_ABUSO_HEADER_ESSAY = 23;
+
+    private const STYLE_PERCENT_ESSAY = 24;
 
     /**
      * @param  iterable<int, array<string, mixed>>  $rows
@@ -459,7 +455,9 @@ class AbusoXlsxStreamWriter
         $studentId = (int) ($row['__student_id'] ?? 0);
         $questionId = (int) ($row['__question_id'] ?? 0);
 
-        $block['questions'][$questionId] = true;
+        $block['questions'][$questionId] = [
+            'type' => (string) ($row['Tipe Soal'] ?? ''),
+        ];
 
         if (! isset($block['students'][$studentId])) {
             $block['students'][$studentId] = [
@@ -504,8 +502,15 @@ class AbusoXlsxStreamWriter
         $this->writeInlineCell($xml, $this->columnLetter($column++).$row, 'Nama Siswa', self::STYLE_ABUSO_HEADER);
         $this->writeInlineCell($xml, $this->columnLetter($column++).$row, 'NISN', self::STYLE_ABUSO_HEADER);
 
-        foreach (array_keys($questionIds) as $position) {
-            $this->writeInlineCell($xml, $this->columnLetter($column++).$row, 'S'.($position + 1), self::STYLE_ABUSO_HEADER);
+        foreach ($questionIds as $position => $questionId) {
+            $this->writeInlineCell(
+                $xml,
+                $this->columnLetter($column++).$row,
+                'S'.($position + 1),
+                $this->isEssayQuestion($block, $questionId)
+                    ? self::STYLE_ABUSO_HEADER_ESSAY
+                    : self::STYLE_ABUSO_HEADER
+            );
         }
 
         foreach (['Benar', 'Salah', 'Parsial', 'Kosong', 'Belum', 'Skor', 'Bobot', '%'] as $label) {
@@ -570,8 +575,10 @@ class AbusoXlsxStreamWriter
                     $weight += (float) $entry['weight'];
                 }
 
-                if (isset(self::STATUS_ICONS[$status])) {
-                    $this->writeInlineCell($xml, $cellReference, self::STATUS_ICONS[$status], self::STATUS_STYLES[$status]);
+                $value = self::STATUS_VALUES[$status] ?? null;
+
+                if ($value !== null) {
+                    $this->writeNumericCell($xml, $cellReference, $value, self::STATUS_STYLES[$status]);
                 }
             }
 
@@ -605,7 +612,14 @@ class AbusoXlsxStreamWriter
                 ? $questionValueSum[$questionId] / $valueCount
                 : 0.0;
 
-            $this->writeNumericCell($xml, $this->columnLetter($column++).$row, round($value, 6), self::STYLE_PERCENT);
+            $this->writeNumericCell(
+                $xml,
+                $this->columnLetter($column++).$row,
+                round($value, 6),
+                $this->isEssayQuestion($block, $questionId)
+                    ? self::STYLE_PERCENT_ESSAY
+                    : self::STYLE_PERCENT
+            );
         }
 
         foreach (self::STATUSES as $status) {
@@ -621,6 +635,16 @@ class AbusoXlsxStreamWriter
 
         // Blank separator row between exams.
         return $row + 1;
+    }
+
+    /**
+     * @param  array<string, mixed>  $block
+     */
+    private function isEssayQuestion(array $block, int $questionId): bool
+    {
+        $type = (string) ($block['questions'][$questionId]['type'] ?? '');
+
+        return strtoupper(trim($type)) === 'ESSAY';
     }
 
     /**
@@ -1187,6 +1211,7 @@ class AbusoXlsxStreamWriter
             '<font><sz val="11"/><color rgb="FF7F7F7F"/><name val="Calibri"/></font>',
             '<font><sz val="11"/><color rgb="FF1F4E79"/><name val="Calibri"/></font>',
             '<font><i/><sz val="10"/><color rgb="FF595959"/><name val="Calibri"/></font>',
+            '<font><b/><sz val="11"/><color rgb="FF5B2C6F"/><name val="Calibri"/></font>',
         ];
 
         $fills = [
@@ -1199,6 +1224,7 @@ class AbusoXlsxStreamWriter
             '<fill><patternFill patternType="solid"><fgColor rgb="FFFFEB9C"/><bgColor indexed="64"/></patternFill></fill>',
             '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill>',
             '<fill><patternFill patternType="solid"><fgColor rgb="FFDDEBF7"/><bgColor indexed="64"/></patternFill></fill>',
+            '<fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/><bgColor indexed="64"/></patternFill></fill>',
         ];
 
         $thin = '<color rgb="FFBFBFBF"/>';
@@ -1233,6 +1259,8 @@ class AbusoXlsxStreamWriter
             [0, 8, 8, 0], // 20 card blue
             [0, 9, 0, 0], // 21 note
             [10, 1, 0, 0], // 22 percent bold
+            [0, 10, 9, 1], // 23 abuso header essay (purple)
+            [10, 10, 9, 1], // 24 percent essay
         ];
 
         $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

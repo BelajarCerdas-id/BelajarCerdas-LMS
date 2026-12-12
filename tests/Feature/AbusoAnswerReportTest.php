@@ -875,8 +875,9 @@ class AbusoAnswerReportTest extends TestCase
 
         // Question columns are aligned by question id (union sorted ascending):
         // student one fills S1/S2, student two fills S3/S4 and leaves S1/S2 blank.
-        $this->assertSame('✓', $rows[5][3]);
-        $this->assertSame('✗', $rows[5][4]);
+        // Values are numeric: Benar 1, Salah 0, Parsial 0.5.
+        $this->assertSame(1, $rows[5][3]);
+        $this->assertSame(0, $rows[5][4]);
         $this->assertNull($rows[5][5]);
         $this->assertNull($rows[5][6]);
         $this->assertSame(1, $rows[5][7]);
@@ -887,8 +888,8 @@ class AbusoAnswerReportTest extends TestCase
 
         $this->assertNull($rows[6][3]);
         $this->assertNull($rows[6][4]);
-        $this->assertSame('½', $rows[6][5]);
-        $this->assertSame('✓', $rows[6][6]);
+        $this->assertEquals(0.5, $rows[6][5]);
+        $this->assertSame(1, $rows[6][6]);
         $this->assertSame(1, $rows[6][7]);
         $this->assertSame(0, $rows[6][8]);
         $this->assertSame(1, $rows[6][9]);
@@ -906,10 +907,10 @@ class AbusoAnswerReportTest extends TestCase
 
         $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
 
-        // Icon fills: green benar, red salah, amber parsial.
-        $this->assertStringContainsString('<c r="D6" s="9" t="inlineStr">', $abusoPart);
-        $this->assertStringContainsString('<c r="E6" s="10" t="inlineStr">', $abusoPart);
-        $this->assertStringContainsString('<c r="F7" s="11" t="inlineStr">', $abusoPart);
+        // Numeric cells keep the status fills: green benar, red salah, amber parsial.
+        $this->assertStringContainsString('<c r="D6" s="9"><v>1</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="E6" s="10"><v>0</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="F7" s="11"><v>0.5</v></c>', $abusoPart);
         $this->assertStringNotContainsString('<c r="F6"', $abusoPart);
         $this->assertStringNotContainsString('<c r="D7"', $abusoPart);
 
@@ -922,7 +923,7 @@ class AbusoAnswerReportTest extends TestCase
         @unlink($path);
     }
 
-    public function test_abuso_icons_cover_all_five_statuses_with_colours(): void
+    public function test_abuso_question_cells_use_numeric_values_with_colours(): void
     {
         $seed = $this->seedAnsweredAssessment();
         $path = $this->reportXlsxPath($seed);
@@ -931,20 +932,48 @@ class AbusoAnswerReportTest extends TestCase
         $rows = $abuso->toArray(null, false, false, false);
 
         // seedAnsweredAssessment creates Benar, Parsial, Salah, Kosong, Belum in id order.
-        $this->assertSame(['✓', '½', '✗', '○', '…'], array_slice($rows[5], 3, 5));
+        // Numeric mapping: 1, 0.5, 0, 0, and a blank cell for Belum Dinilai.
+        $this->assertSame([1, 0.5, 0, 0, null], array_slice($rows[5], 3, 5));
 
         $expected = [
-            'D6' => ['C6EFCE', '006100'], // ✓ Benar green
-            'E6' => ['FFEB9C', '9C6500'], // ½ Parsial amber
-            'F6' => ['FFC7CE', '9C0006'], // ✗ Salah red
-            'G6' => ['F2F2F2', '7F7F7F'], // ○ Kosong gray
-            'H6' => ['DDEBF7', '1F4E79'], // … Belum Dinilai blue
+            'D6' => ['C6EFCE', '006100'], // Benar green
+            'E6' => ['FFEB9C', '9C6500'], // Parsial amber
+            'F6' => ['FFC7CE', '9C0006'], // Salah red
+            'G6' => ['F2F2F2', '7F7F7F'], // Kosong gray
         ];
 
         foreach ($expected as $cell => [$fill, $font]) {
             $this->assertSame($fill, $abuso->getStyle($cell)->getFill()->getStartColor()->getRGB(), $cell.' fill');
             $this->assertSame($font, $abuso->getStyle($cell)->getFont()->getColor()->getRGB(), $cell.' font');
         }
+
+        $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
+
+        // Belum Dinilai is a blank cell, never a symbol.
+        $this->assertStringNotContainsString('<c r="H6"', $abusoPart);
+
+        foreach (['✓', '✗', '½', '○', '…'] as $symbol) {
+            $this->assertStringNotContainsString($symbol, $abusoPart, 'ABUSO sheet must not contain icon '.$symbol);
+        }
+
+        $this->assertStringContainsString('<c r="D6" s="9"><v>1</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="E6" s="11"><v>0.5</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="F6" s="10"><v>0</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="G6" s="12"><v>0</v></c>', $abusoPart);
+
+        // Essay question (S5, column H) gets the purple header style; S1 keeps
+        // the normal header style. Its TOTAL percentage is light purple too.
+        $this->assertStringContainsString('<c r="D5" s="14" t="inlineStr">', $abusoPart);
+        $this->assertStringContainsString('<c r="H5" s="23" t="inlineStr">', $abusoPart);
+        $this->assertSame('E4DFEC', $abuso->getStyle('H5')->getFill()->getStartColor()->getRGB());
+        $this->assertSame('5B2C6F', $abuso->getStyle('H5')->getFont()->getColor()->getRGB());
+        $this->assertSame('DDEBF7', $abuso->getStyle('D5')->getFill()->getStartColor()->getRGB());
+        $this->assertStringContainsString('<c r="H7" s="24"><v>0</v></c>', $abusoPart);
+        $this->assertStringContainsString('<c r="D7" s="8"><v>1</v></c>', $abusoPart);
+
+        // Legend keeps the numeric map and documents the purple essay marker.
+        $this->assertStringContainsString('Ungu = soal essay', (string) $rows[1][0]);
+        $this->assertStringContainsString('1=Benar', (string) $rows[1][0]);
 
         @unlink($path);
     }
@@ -1073,7 +1102,7 @@ class AbusoAnswerReportTest extends TestCase
 
         // Legend documents the score map and how Belum Dinilai is handled.
         $this->assertSame(
-            '✓=1 · ½=0.5 · ✗=0 · ○=0 · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung)',
+            '1=Benar · 0.5=Parsial · 0=Salah/Kosong · kosong=Belum Dinilai · TOTAL % = rata-rata nilai soal (Belum Dinilai tidak dihitung) · Ungu = soal essay',
             $rows[1][0]
         );
 
