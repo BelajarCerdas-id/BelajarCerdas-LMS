@@ -66,6 +66,7 @@ use App\Http\Controllers\Administrator\TkaTryout\TkaTryoutPeriodSessionControlle
 use App\Http\Controllers\Administrator\TkaTryout\TkaTryoutPeriodSubjectController;
 use App\Http\Controllers\Administrator\UserAnalyticsController;
 use App\Http\Controllers\Administrator\AssessmentDebugController;
+use App\Http\Controllers\Administrator\AbusoController;
 use App\Http\Controllers\Foundation\FoundationDashboardController;
 use App\Http\Controllers\Foundation\SchoolUserController;
 use App\Http\Controllers\Foundation\StudentReflectionController;
@@ -382,7 +383,15 @@ Route::middleware([AuthMiddleware::class, EnsureRoleAccess::class, EnsureSchoolF
             Route::post('/{id}/reset-answers', [AssessmentDebugController::class, 'resetAnswers'])->name('admin.assessmentDebug.resetAnswers');
             Route::delete('/{id}', [AssessmentDebugController::class, 'deleteAttempt'])->name('admin.assessmentDebug.delete');
         });
-    
+
+        // =========================================================
+        // SITE ADMIN ABUSO (BETA) ANSWER REPORT
+        // =========================================================
+        Route::get('/lms/{role}/abuso', [AbusoController::class, 'index'])->name('lms.office.abuso.view');
+        Route::get('/lms/{role}/abuso/options', [AbusoController::class, 'options'])->name('lms.office.abuso.options');
+        Route::get('/lms/{role}/abuso/data', [AbusoController::class, 'data'])->name('lms.office.abuso.data');
+        Route::get('/lms/{role}/abuso/export', [AbusoController::class, 'export'])->name('lms.office.abuso.export');
+
         // =========================================================
         // ROUTES SYLLABUS-SERVICES
         // =========================================================

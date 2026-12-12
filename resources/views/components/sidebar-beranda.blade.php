@@ -591,6 +591,41 @@
                 </div>
             </li>
 
+                <!-- Menu ABUSO (BETA) -->
+                <li class="list-item pb-4 px-4">
+                    <div class="dropdown-menu w-full flex flex-col items-start">
+
+                        <div class="toggle-menu-sidebar w-full flex items-center gap-3.5 relative cursor-pointer {{ request()->routeIs('lms.office.abuso.view') ? 'text-[#0071BC] font-bold' : '' }}">
+                            <i class="fa-solid fa-file-excel text-[14px]"></i>
+                            <span class="text-[14px]">ABUSO (BETA)</span>
+                            <i class="fas fa-chevron-down absolute right-0 text-[14px]"></i>
+                        </div>
+
+                        <div class="content-dropdown px-2 w-full !block">
+
+                            <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'school']) }}"
+                                class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode', 'school') === 'school' ? 'text-[#0071BC] font-bold' : '' }}">
+                                Per Sekolah
+                            </a>
+
+                            <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'subject']) }}"
+                                class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'subject' ? 'text-[#0071BC] font-bold' : '' }}">
+                                Per Mapel
+                            </a>
+
+                            <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'class']) }}"
+                                class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'class' ? 'text-[#0071BC] font-bold' : '' }}">
+                                Per Kelas
+                            </a>
+
+                            <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'teacher']) }}"
+                                class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'teacher' ? 'text-[#0071BC] font-bold' : '' }}">
+                                Per Guru
+                            </a>
+                        </div>
+                    </div>
+                </li>
+
                 <!-- Menu Library -->
                 <li class="list-item pb-4 px-4">
                     <div class="dropdown-menu w-full flex flex-col items-start">
@@ -952,6 +987,40 @@
                             <div class="content-menu text-sm flex items-center gap-3 {{ request()->routeIs('lms.office.assessmentDebug.view') ? 'text-[#0071BC] font-bold' : '' }}">
                                 <i class="fa-solid fa-wrench"></i>
                                 <a href="{{ route('lms.office.assessmentDebug.view', Auth::user()->role) }}" class="link-href flex flex-col text-[13px]">Exam Debugger</a>
+                            </div>
+                        </div>
+                    </li>
+
+                    <li class="list-item m-2 pb-3 px-0.5">
+                        <div class="dropdown-menu w-full flex flex-col items-start">
+
+                            <div class="toggle-menu-sidebar w-full flex items-center gap-3.5 relative cursor-pointer {{ request()->routeIs('lms.office.abuso.view') ? 'text-[#0071BC] font-bold' : '' }}">
+                                <i class="fa-solid fa-file-excel text-[14px]"></i>
+                                <span class="text-[14px]">ABUSO (BETA)</span>
+                                <i class="fas fa-chevron-down absolute right-0 text-[14px]"></i>
+                            </div>
+
+                            <div class="content-dropdown px-2 w-full !block">
+
+                                <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'school']) }}"
+                                    class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode', 'school') === 'school' ? 'text-[#0071BC] font-bold' : '' }}">
+                                    Per Sekolah
+                                </a>
+
+                                <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'subject']) }}"
+                                    class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'subject' ? 'text-[#0071BC] font-bold' : '' }}">
+                                    Per Mapel
+                                </a>
+
+                                <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'class']) }}"
+                                    class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'class' ? 'text-[#0071BC] font-bold' : '' }}">
+                                    Per Kelas
+                                </a>
+
+                                <a href="{{ route('lms.office.abuso.view', ['role' => Auth::user()->role, 'mode' => 'teacher']) }}"
+                                    class="link-href block py-2 text-[13px] {{ request()->routeIs('lms.office.abuso.view') && request('mode') === 'teacher' ? 'text-[#0071BC] font-bold' : '' }}">
+                                    Per Guru
+                                </a>
                             </div>
                         </div>
                     </li>
