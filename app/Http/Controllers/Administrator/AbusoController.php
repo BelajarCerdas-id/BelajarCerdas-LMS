@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Administrator;
 
-use App\Exports\AbusoAnswersExport;
+use App\Exports\AbusoXlsxStreamWriter;
 use App\Http\Controllers\Controller;
 use App\Models\Mapel;
 use App\Models\SchoolClass;
@@ -13,7 +13,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
-use Maatwebsite\Excel\Facades\Excel;
 use Throwable;
 use ZipArchive;
 
@@ -28,7 +27,10 @@ class AbusoController extends Controller
 {
     private const MODES = ['school', 'subject', 'class', 'teacher'];
 
-    public function __construct(private AbusoAnswerReportService $service) {}
+    public function __construct(
+        private AbusoAnswerReportService $service,
+        private AbusoXlsxStreamWriter $writer
+    ) {}
 
     /**
      * Otorisasi ketat: hanya Administrator situs (bukan Admin Sekolah).
@@ -148,6 +150,12 @@ class AbusoController extends Controller
     {
         $this->authorizeAdmin();
 
+        // Streaming keeps peak memory flat, but the office FPM pool defaults to
+        // 256M and the proxy terminates at 100s: give the stream some headroom
+        // and lift the PHP time limit (the FPM cap still applies).
+        ini_set('memory_limit', '512M');
+        set_time_limit(0);
+
         $mode = $this->resolveMode($request);
         $format = strtolower(trim((string) $request->query('format', 'combined')));
         if (! in_array($format, ['combined', 'individual'], true)) {
@@ -181,13 +189,31 @@ class AbusoController extends Controller
                 ? $this->service->rows($scope)
                 : $this->rowsForGroups($groups);
 
-            return Excel::download(
-                new AbusoAnswersExport($rows),
-                $baseName.'.xlsx'
-            );
+            $path = $this->tempDirectory().DIRECTORY_SEPARATOR.'abuso-'.uniqid('', true).'.xlsx';
+
+            try {
+                $this->writer->write($rows, $path);
+            } catch (Throwable $exception) {
+                @unlink($path);
+
+                throw $exception;
+            }
+
+            return response()->download($path, $baseName.'.xlsx')->deleteFileAfterSend(true);
         }
 
         return $this->downloadIndividualZip($groups, $mode, $baseName);
+    }
+
+    private function tempDirectory(): string
+    {
+        $dir = storage_path('app/tmp');
+
+        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            $dir = sys_get_temp_dir();
+        }
+
+        return $dir;
     }
 
     /**
@@ -208,12 +234,7 @@ class AbusoController extends Controller
      */
     private function downloadIndividualZip(array $groups, string $mode, string $baseName)
     {
-        $dir = storage_path('app/tmp');
-
-        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            $dir = sys_get_temp_dir();
-        }
-
+        $dir = $this->tempDirectory();
         $zipPath = $dir.DIRECTORY_SEPARATOR.'abuso-'.uniqid('', true).'.zip';
 
         $zip = new ZipArchive;
@@ -222,27 +243,48 @@ class AbusoController extends Controller
             abort(500, 'Gagal membuat file ZIP.');
         }
 
+        $opened = true;
+        $tempFiles = [];
+
         try {
             $usedNames = [];
 
             foreach ($groups as $group) {
                 $entryName = $this->zipEntryName($mode, $group, $usedNames);
 
-                $content = Excel::raw(
-                    new AbusoAnswersExport($this->service->rows($group['scope']), (string) $group['name']),
-                    \Maatwebsite\Excel\Excel::XLSX
+                $xlsxPath = $dir.DIRECTORY_SEPARATOR.'abuso-'.uniqid('', true).'.xlsx';
+                $tempFiles[] = $xlsxPath;
+
+                $this->writer->write(
+                    $this->service->rows($group['scope']),
+                    $xlsxPath,
+                    (string) $group['name']
                 );
 
-                $zip->addFromString($entryName, $content);
+                if (! $zip->addFile($xlsxPath, $entryName)) {
+                    throw new \RuntimeException('Gagal menambahkan file ke ZIP ABUSO: '.$entryName);
+                }
             }
-        } catch (Throwable $exception) {
+
             $zip->close();
+            $opened = false;
+        } catch (Throwable $exception) {
+            if ($opened) {
+                @$zip->close();
+            }
+
             @unlink($zipPath);
+
+            foreach ($tempFiles as $tempFile) {
+                @unlink($tempFile);
+            }
 
             throw $exception;
         }
 
-        $zip->close();
+        foreach ($tempFiles as $tempFile) {
+            @unlink($tempFile);
+        }
 
         return response()
             ->download($zipPath, $baseName.'.zip', ['Content-Type' => 'application/zip'])

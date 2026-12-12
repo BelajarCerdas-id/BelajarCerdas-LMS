@@ -2,7 +2,7 @@
 
 namespace Tests\Feature;
 
-use App\Exports\AbusoAnswersExport;
+use App\Exports\AbusoXlsxStreamWriter;
 use App\Http\Middleware\CheckSchoolContract;
 use App\Models\AssessmentMode;
 use App\Models\Bab;
@@ -25,8 +25,7 @@ use App\Models\SubBab;
 use App\Models\UserAccount;
 use App\Services\LMS\Abuso\AbusoAnswerReportService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Maatwebsite\Excel\Excel;
-use Maatwebsite\Excel\Facades\Excel as ExcelFacade;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -251,13 +250,10 @@ class AbusoAnswerReportTest extends TestCase
      * Concatenate every XML part of an xlsx payload so tests can assert what
      * the real spreadsheet writer produced.
      */
-    private function xlsxPayload(string $raw): string
+    private function xlsxPayload(string $path): string
     {
-        $tmp = tempnam(sys_get_temp_dir(), 'abuso-xlsx-');
-        file_put_contents($tmp, $raw);
-
         $zip = new ZipArchive;
-        $this->assertTrue($zip->open($tmp) === true);
+        $this->assertTrue($zip->open($path) === true);
 
         $blob = '';
         for ($index = 0; $index < $zip->numFiles; $index++) {
@@ -265,20 +261,31 @@ class AbusoAnswerReportTest extends TestCase
         }
 
         $zip->close();
-        @unlink($tmp);
 
         return $blob;
     }
 
-    private function rawReportXlsx(array $seed): string
+    /**
+     * @return array<int, array<int, mixed>>
+     */
+    private function loadedSheet(string $path): array
     {
-        return ExcelFacade::raw(
-            new AbusoAnswersExport(app(AbusoAnswerReportService::class)->rows([
+        return IOFactory::load($path)->getActiveSheet()->toArray(null, false, false, false);
+    }
+
+    private function reportXlsxPath(array $seed): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'abuso-xlsx-');
+
+        app(AbusoXlsxStreamWriter::class)->write(
+            app(AbusoAnswerReportService::class)->rows([
                 'mode' => 'school',
                 'school_id' => $seed['partner']->id,
-            ])),
-            Excel::XLSX
+            ]),
+            $path
         );
+
+        return $path;
     }
 
     private function seedAnsweredAssessment(): array
@@ -458,27 +465,64 @@ class AbusoAnswerReportTest extends TestCase
         $combined = $this->get('/lms/administrator/abuso/export?mode=school&format=combined');
         $combined->assertOk();
         $this->assertStringContainsString('ABUSO', (string) $combined->headers->get('content-disposition'));
+        $combinedPath = $combined->baseResponse->getFile()->getPathname();
+        $this->assertFileExists($combinedPath);
+        $this->assertNotEmpty(IOFactory::load($combinedPath)->getActiveSheet()->toArray(null, false, false, false));
 
         $individual = $this->get('/lms/administrator/abuso/export?mode=school&format=individual');
         $individual->assertOk();
         $individual->assertHeader('content-type', 'application/zip');
         $this->assertStringContainsString('ABUSO', (string) $individual->headers->get('content-disposition'));
 
+        $zipPath = $individual->baseResponse->getFile()->getPathname();
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($zipPath) === true);
+
+        $entryName = 'ABUSO-school-SMA-Abuso-Test.xlsx';
+        $inner = $zip->getFromName($entryName);
+        $zip->close();
+
+        $this->assertNotFalse($inner, 'the zip must contain the per-group xlsx');
+
+        $innerPath = tempnam(sys_get_temp_dir(), 'abuso-inner-');
+        file_put_contents($innerPath, $inner);
+        $innerZip = new ZipArchive;
+        $this->assertTrue($innerZip->open($innerPath) === true);
+        $this->assertNotFalse($innerZip->locateName('xl/workbook.xml'));
+        $innerZip->close();
+
+        @unlink($innerPath);
+        @unlink($zipPath);
+        @unlink($combinedPath);
+
         // The frontend sends the active search term on the top export buttons.
-        $this->get('/lms/administrator/abuso/export?mode=subject&search=Matem&format=combined')->assertOk();
+        $searched = $this->get('/lms/administrator/abuso/export?mode=subject&search=Matem&format=combined');
+        $searched->assertOk();
+        @unlink($searched->baseResponse->getFile()->getPathname());
+
         $this->getJson('/lms/administrator/abuso/export?mode=subject&search=Biologi&format=combined')->assertStatus(422);
     }
 
     public function test_xlsx_payload_contains_answers_but_no_question_text(): void
     {
         $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
 
-        $blob = $this->xlsxPayload($this->rawReportXlsx($seed));
+        // PhpSpreadsheet reads the hand-built package: Excel-compatible.
+        $sheet = $this->loadedSheet($path);
+        $this->assertSame(AbusoAnswerReportService::COLUMNS, $sheet[0]);
+        $this->assertCount(6, $sheet);
 
-        $this->assertStringContainsString('Nama Siswa', $blob);
-        $this->assertStringContainsString('Siswa Abuso', $blob);
-        $this->assertStringContainsString('Parsial', $blob);
+        $serialized = json_encode($sheet);
+        $this->assertStringContainsString('Siswa Abuso', $serialized);
+        $this->assertStringContainsString('Parsial', $serialized);
+        $this->assertStringNotContainsString(self::SENTINEL_QUESTION_TEXT, $serialized);
+
+        // And the raw package does not carry the question text either.
+        $blob = $this->xlsxPayload($path);
         $this->assertStringNotContainsString(self::SENTINEL_QUESTION_TEXT, $blob);
+
+        @unlink($path);
     }
 
     public function test_formula_leading_strings_are_written_as_literal_text(): void
@@ -494,11 +538,85 @@ class AbusoAnswerReportTest extends TestCase
 
         $this->addAnswer($seed, $question, '=HYPERLINK("http://evil.example","klik")', 0);
 
-        $blob = $this->xlsxPayload($this->rawReportXlsx($seed));
+        $path = $this->reportXlsxPath($seed);
+        $blob = $this->xlsxPayload($path);
 
         $this->assertStringNotContainsString('<f>', $blob);
+        $this->assertStringNotContainsString('<hyperlink', $blob);
         $this->assertStringContainsString('=1+1', $blob);
         $this->assertStringContainsString('=HYPERLINK(', $blob);
+
+        $serialized = json_encode($this->loadedSheet($path));
+        $this->assertStringContainsString('=1+1', $serialized);
+        $this->assertStringContainsString('=HYPERLINK(', $serialized);
+
+        @unlink($path);
+    }
+
+    public function test_sheet_has_bold_header_frozen_top_row_and_autofilter(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        $blob = $this->xlsxPayload($path);
+
+        $this->assertStringContainsString('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>', $blob);
+        $this->assertStringContainsString('<autoFilter ref="A1:T6"/>', $blob);
+        $this->assertStringContainsString('<c r="A1" s="1" t="inlineStr">', $blob);
+        $this->assertStringContainsString('<font><b/>', $blob);
+
+        $worksheet = IOFactory::load($path)->getActiveSheet();
+        $this->assertSame('A2', $worksheet->getFreezePane());
+        $this->assertSame('A1:T6', $worksheet->getAutoFilter()->getRange());
+
+        @unlink($path);
+    }
+
+    public function test_streaming_writer_keeps_memory_bounded_for_large_row_sets(): void
+    {
+        $columns = AbusoAnswerReportService::COLUMNS;
+        $numericColumns = ['No Soal', 'Skor', 'Bobot'];
+
+        $rows = (function () use ($columns, $numericColumns) {
+            for ($index = 1; $index <= 20000; $index++) {
+                $row = [];
+
+                foreach ($columns as $position => $column) {
+                    if (in_array($column, $numericColumns, true)) {
+                        $row[$column] = $index;
+                    } elseif ($position === 0) {
+                        $row[$column] = 'SMA Streaming '.($index % 50);
+                    } else {
+                        $row[$column] = 'nilai-'.$index.'-'.$column;
+                    }
+                }
+
+                yield $row;
+            }
+        })();
+
+        $path = tempnam(sys_get_temp_dir(), 'abuso-memory-');
+
+        if (function_exists('memory_reset_peak_usage')) {
+            memory_reset_peak_usage();
+        }
+
+        $before = memory_get_peak_usage(true);
+
+        app(AbusoXlsxStreamWriter::class)->write($rows, $path);
+
+        $increase = memory_get_peak_usage(true) - $before;
+
+        $this->assertLessThan(64 * 1024 * 1024, $increase, 'streaming writer must not retain rows');
+        $this->assertGreaterThan(0, (int) filesize($path));
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($path) === true);
+        $this->assertNotFalse($zip->locateName('xl/workbook.xml'));
+        $this->assertNotFalse($zip->locateName('xl/worksheets/sheet1.xml'));
+        $zip->close();
+
+        @unlink($path);
     }
 
     public function test_groups_with_zero_answers_are_excluded_and_cannot_be_exported(): void
