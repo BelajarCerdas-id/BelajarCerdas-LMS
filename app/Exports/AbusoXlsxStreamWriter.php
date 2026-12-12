@@ -62,7 +62,11 @@ class AbusoXlsxStreamWriter
             $opened = false;
         } catch (Throwable $exception) {
             if ($opened) {
-                @$zip->close();
+                try {
+                    $zip->close();
+                } catch (Throwable) {
+                    // Never let a close failure mask the original exception.
+                }
             }
 
             @unlink($path);
@@ -144,6 +148,7 @@ class AbusoXlsxStreamWriter
         $xml->endElement(); // worksheet
         $xml->endDocument();
         $xml->flush();
+        unset($xml);
 
         return $rowNumber;
     }

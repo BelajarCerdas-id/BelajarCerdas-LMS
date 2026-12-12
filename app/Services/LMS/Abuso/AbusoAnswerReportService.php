@@ -10,10 +10,10 @@ use App\Models\SchoolAssessmentQuestion;
 use App\Models\SchoolClass;
 use App\Models\SchoolPartner;
 use App\Models\SchoolStaffProfile;
-use App\Models\StudentAssessmentAnswer;
 use App\Models\StudentAssessmentComposition;
 use App\Models\StudentProfile;
 use App\Models\UserAccount;
+use Carbon\Carbon;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -376,7 +376,10 @@ class AbusoAnswerReportService
             $legacyOffered[$poolId] = ! empty($legacyQuestions) ? $legacyQuestions : $allQuestions;
         }
 
-        $answers = StudentAssessmentAnswer::query()
+        // Raw rows (not Eloquent models): ~92k answers per school made model
+        // hydration the export bottleneck. No casts are needed because the
+        // answer_value column already holds the JSON string.
+        $answers = DB::table('student_assessment_answers')
             ->whereIn('school_assessment_id', $assessmentIds)
             ->orderBy('student_id')
             ->orderBy('id')
@@ -392,7 +395,7 @@ class AbusoAnswerReportService
                 'updated_at',
             ]);
 
-        /** @var array<int, array<int, array<int, StudentAssessmentAnswer>>> $answersByAssessment */
+        /** @var array<int, array<int, array<int, object>>> $answersByAssessment */
         $answersByAssessment = [];
         $studentIds = [];
 
@@ -427,7 +430,7 @@ class AbusoAnswerReportService
 
     /**
      * @param  Collection<int, SchoolAssessment>  $assessments
-     * @param  array<int, array<int, array<int, StudentAssessmentAnswer>>>  $answersByAssessment
+     * @param  array<int, array<int, array<int, object>>>  $answersByAssessment
      * @param  array<int, int|null>  $poolByAssessment
      * @param  array<int, array<int, SchoolAssessmentQuestion>>  $questionMaps
      */
@@ -545,8 +548,8 @@ class AbusoAnswerReportService
                 $bank = $question->LmsQuestionBank;
                 $tipeSoal = (string) ($bank->tipe_soal ?? '');
                 $weight = (float) ($question->question_weight ?? 0);
-                $rawAnswer = $answer?->getRawOriginal('answer_value');
-                $score = $answer?->question_score;
+                $rawAnswer = $answer?->answer_value ?? null;
+                $score = $answer?->question_score ?? null;
 
                 yield [
                     'Sekolah' => $schoolName,
@@ -569,7 +572,7 @@ class AbusoAnswerReportService
                     'Status Jawaban' => (string) ($answer?->status_answer ?? ''),
                     'Status Penilaian' => (string) ($answer?->grading_status ?? ''),
                     'Diperbarui' => $answer?->updated_at
-                        ? $answer->updated_at->format('Y-m-d H:i')
+                        ? Carbon::parse($answer->updated_at)->format('Y-m-d H:i')
                         : '',
                 ];
             }
@@ -594,11 +597,11 @@ class AbusoAnswerReportService
     }
 
     private function answerStatus(
-        ?StudentAssessmentAnswer $answer,
+        ?object $answer,
         SchoolAssessmentQuestion $question,
         string $tipeSoal
     ): string {
-        $raw = $answer?->getRawOriginal('answer_value');
+        $raw = $answer?->answer_value ?? null;
 
         if ($answer === null || $this->answerValueIsEmpty($raw)) {
             return 'Kosong';

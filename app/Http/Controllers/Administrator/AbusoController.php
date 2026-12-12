@@ -410,11 +410,24 @@ class AbusoController extends Controller
     {
         $dir = storage_path('app/tmp');
 
-        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            $dir = sys_get_temp_dir();
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0775, true);
         }
 
-        return $dir;
+        // A dir created by another user/umask can exist but not be writable.
+        @chmod($dir, 0775);
+
+        if (is_dir($dir) && is_writable($dir)) {
+            return $dir;
+        }
+
+        $fallback = sys_get_temp_dir();
+
+        if (! is_dir($fallback) || ! is_writable($fallback)) {
+            throw new \RuntimeException('Direktori sementara export ABUSO tidak dapat ditulis.');
+        }
+
+        return $fallback;
     }
 
     /**
@@ -553,7 +566,11 @@ class AbusoController extends Controller
             $opened = false;
         } catch (Throwable $exception) {
             if ($opened) {
-                @$zip->close();
+                try {
+                    $zip->close();
+                } catch (Throwable) {
+                    // Never let a close failure mask the original exception.
+                }
             }
 
             @unlink($path);

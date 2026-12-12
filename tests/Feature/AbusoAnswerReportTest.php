@@ -1201,4 +1201,152 @@ class AbusoAnswerReportTest extends TestCase
         $this->assertSame('done', end($individualEvents)['stage']);
         $this->discardStreamedExport(end($individualEvents));
     }
+
+    public function test_raw_json_answer_rows_follow_the_same_formatting(): void
+    {
+        $seed = $this->seedData();
+
+        $mcq = $this->addQuestion($seed, 'MCQ', [
+            ['key' => 'A', 'correct' => true],
+            ['key' => 'B', 'correct' => false],
+        ], 2);
+
+        $mcma = $this->addQuestion($seed, 'MCMA', [
+            ['key' => 'O1', 'correct' => true],
+            ['key' => 'O2', 'correct' => true],
+        ], 2);
+
+        $empty = $this->addQuestion($seed, 'MCQ', [
+            ['key' => 'A', 'correct' => true],
+        ], 2);
+
+        $timestamp = '2026-02-03 04:05:00';
+
+        DB::table('student_assessment_answers')->insert([
+            [
+                'student_id' => $seed['student']->id,
+                'school_assessment_id' => $seed['assessment']->id,
+                'school_assessment_question_id' => $mcq->id,
+                'answer_value' => json_encode('A'),
+                'question_score' => 2,
+                'status_answer' => 'submitted',
+                'grading_status' => null,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ],
+            [
+                'student_id' => $seed['student']->id,
+                'school_assessment_id' => $seed['assessment']->id,
+                'school_assessment_question_id' => $mcma->id,
+                'answer_value' => json_encode(['O1']),
+                'question_score' => 1,
+                'status_answer' => 'submitted',
+                'grading_status' => null,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ],
+            [
+                'student_id' => $seed['student']->id,
+                'school_assessment_id' => $seed['assessment']->id,
+                'school_assessment_question_id' => $empty->id,
+                'answer_value' => null,
+                'question_score' => 0,
+                'status_answer' => 'submitted',
+                'grading_status' => null,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ],
+        ]);
+
+        $byOrdinal = [];
+        foreach ($this->reportRows($seed) as $row) {
+            $byOrdinal[(int) $row['No Soal']] = $row;
+        }
+
+        // Scalar JSON string: decoded for display, still scored by the row.
+        $this->assertSame('A', $byOrdinal[1]['Jawaban Siswa']);
+        $this->assertSame('A', $byOrdinal[1]['Kunci Jawaban']);
+        $this->assertSame(2.0, $byOrdinal[1]['Skor']);
+        $this->assertSame('Benar', $byOrdinal[1]['Status']);
+        $this->assertSame('2026-02-03 04:05', $byOrdinal[1]['Diperbarui']);
+
+        // JSON array: joined without option text.
+        $this->assertSame('O1', $byOrdinal[2]['Jawaban Siswa']);
+        $this->assertSame('O1, O2', $byOrdinal[2]['Kunci Jawaban']);
+        $this->assertSame(1.0, $byOrdinal[2]['Skor']);
+        $this->assertSame('Parsial', $byOrdinal[2]['Status']);
+
+        // NULL JSON: empty answer, still Kosong with the stored zero score.
+        $this->assertSame('', $byOrdinal[3]['Jawaban Siswa']);
+        $this->assertSame(0.0, $byOrdinal[3]['Skor']);
+        $this->assertSame('Kosong', $byOrdinal[3]['Status']);
+        $this->assertSame('2026-02-03 04:05', $byOrdinal[3]['Diperbarui']);
+    }
+
+    public function test_writer_failure_surfaces_original_exception_and_removes_partial_file(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'abuso-fail-');
+        $columns = AbusoAnswerReportService::COLUMNS;
+
+        $rows = (function () use ($columns) {
+            yield array_fill_keys($columns, 'x');
+
+            throw new \RuntimeException('original writer failure');
+        })();
+
+        try {
+            app(AbusoXlsxStreamWriter::class)->write($rows, $path);
+            $this->fail('the writer should have thrown');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('original writer failure', $exception->getMessage());
+        }
+
+        $this->assertFileDoesNotExist($path);
+    }
+
+    public function test_duplicate_answer_rows_keep_the_last_id_and_stay_in_order(): void
+    {
+        $seed = $this->seedData();
+
+        $question = $this->addQuestion($seed, 'MCQ', [
+            ['key' => 'A', 'correct' => true],
+            ['key' => 'B', 'correct' => false],
+        ], 2);
+
+        $timestamp = '2026-02-03 04:05:00';
+
+        DB::table('student_assessment_answers')->insert([
+            [
+                'student_id' => $seed['student']->id,
+                'school_assessment_id' => $seed['assessment']->id,
+                'school_assessment_question_id' => $question->id,
+                'answer_value' => json_encode('B'),
+                'question_score' => 0,
+                'status_answer' => 'draft',
+                'grading_status' => null,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ],
+            [
+                'student_id' => $seed['student']->id,
+                'school_assessment_id' => $seed['assessment']->id,
+                'school_assessment_question_id' => $question->id,
+                'answer_value' => json_encode('A'),
+                'question_score' => 2,
+                'status_answer' => 'submitted',
+                'grading_status' => null,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ],
+        ]);
+
+        $rows = $this->reportRows($seed);
+
+        $this->assertCount(1, $rows);
+        $this->assertSame(1, $rows[0]['No Soal']);
+        $this->assertSame('A', $rows[0]['Jawaban Siswa']);
+        $this->assertSame(2.0, $rows[0]['Skor']);
+        $this->assertSame('Benar', $rows[0]['Status']);
+        $this->assertSame('submitted', $rows[0]['Status Jawaban']);
+    }
 }
