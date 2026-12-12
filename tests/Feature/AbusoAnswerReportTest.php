@@ -285,9 +285,21 @@ class AbusoAnswerReportTest extends TestCase
     /**
      * @return array<int, array<int, mixed>>
      */
-    private function loadedSheet(string $path): array
+    private function loadedSheet(string $path, string $sheetName = 'Raw Data'): array
     {
-        return IOFactory::load($path)->getActiveSheet()->toArray(null, false, false, false);
+        return IOFactory::load($path)->getSheetByName($sheetName)->toArray(null, false, false, false);
+    }
+
+    private function xlsxPart(string $path, string $part): string
+    {
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($path) === true);
+        $contents = $zip->getFromName($part);
+        $zip->close();
+
+        $this->assertNotFalse($contents, 'missing xlsx part: '.$part);
+
+        return (string) $contents;
     }
 
     private function reportXlsxPath(array $seed): string
@@ -354,7 +366,22 @@ class AbusoAnswerReportTest extends TestCase
         $rows = $this->reportRows($seed);
 
         $this->assertCount(5, $rows);
-        $this->assertSame(AbusoAnswerReportService::COLUMNS, array_keys($rows[0]));
+
+        // Display columns and their order stay exact; the writer-only meta
+        // keys follow them and are never part of the display contract.
+        $displayKeys = array_values(array_filter(
+            array_keys($rows[0]),
+            fn ($key) => ! str_starts_with((string) $key, '__')
+        ));
+
+        $this->assertSame(AbusoAnswerReportService::COLUMNS, $displayKeys);
+        $this->assertSame(
+            ['__assessment_id', '__student_id', '__question_id'],
+            array_values(array_filter(array_keys($rows[0]), fn ($key) => str_starts_with((string) $key, '__')))
+        );
+        $this->assertSame($seed['assessment']->id, $rows[0]['__assessment_id']);
+        $this->assertSame($seed['student']->id, $rows[0]['__student_id']);
+        $this->assertIsInt($rows[0]['__question_id']);
 
         $byOrdinal = [];
         foreach ($rows as $row) {
@@ -524,6 +551,13 @@ class AbusoAnswerReportTest extends TestCase
         $innerZip = new ZipArchive;
         $this->assertTrue($innerZip->open($innerPath) === true);
         $this->assertNotFalse($innerZip->locateName('xl/workbook.xml'));
+        $innerWorkbook = (string) $innerZip->getFromName('xl/workbook.xml');
+        $this->assertStringContainsString('name="Dashboard"', $innerWorkbook);
+        $this->assertStringContainsString('name="ABUSO"', $innerWorkbook);
+        $this->assertStringContainsString('name="Raw Data"', $innerWorkbook);
+        $this->assertStringContainsString('name="Lists"', $innerWorkbook);
+        $this->assertStringContainsString('state="hidden"', $innerWorkbook);
+        $this->assertNotFalse($innerZip->locateName('xl/worksheets/sheet4.xml'));
         $innerZip->close();
 
         @unlink($innerPath);
@@ -544,7 +578,7 @@ class AbusoAnswerReportTest extends TestCase
         $path = $this->reportXlsxPath($seed);
 
         // PhpSpreadsheet reads the hand-built package: Excel-compatible.
-        $sheet = $this->loadedSheet($path);
+        $sheet = $this->loadedSheet($path, 'Raw Data');
         $this->assertSame(AbusoAnswerReportService::COLUMNS, $sheet[0]);
         $this->assertCount(6, $sheet);
 
@@ -574,14 +608,21 @@ class AbusoAnswerReportTest extends TestCase
         $this->addAnswer($seed, $question, '=HYPERLINK("http://evil.example","klik")', 0);
 
         $path = $this->reportXlsxPath($seed);
-        $blob = $this->xlsxPayload($path);
 
-        $this->assertStringNotContainsString('<f>', $blob);
-        $this->assertStringNotContainsString('<hyperlink', $blob);
-        $this->assertStringContainsString('=1+1', $blob);
-        $this->assertStringContainsString('=HYPERLINK(', $blob);
+        $rawPart = $this->xlsxPart($path, 'xl/worksheets/sheet3.xml');
+        $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
+        $dashboardPart = $this->xlsxPart($path, 'xl/worksheets/sheet1.xml');
 
-        $serialized = json_encode($this->loadedSheet($path));
+        // The dashboard is the only sheet allowed to carry formulas.
+        $this->assertStringContainsString('<f>', $dashboardPart);
+        $this->assertStringNotContainsString('<f>', $rawPart);
+        $this->assertStringNotContainsString('<f>', $abusoPart);
+
+        $this->assertStringNotContainsString('<hyperlink', $this->xlsxPayload($path));
+        $this->assertStringContainsString('=1+1', $rawPart);
+        $this->assertStringContainsString('=HYPERLINK(', $rawPart);
+
+        $serialized = json_encode($this->loadedSheet($path, 'Raw Data'));
         $this->assertStringContainsString('=1+1', $serialized);
         $this->assertStringContainsString('=HYPERLINK(', $serialized);
 
@@ -593,16 +634,460 @@ class AbusoAnswerReportTest extends TestCase
         $seed = $this->seedAnsweredAssessment();
         $path = $this->reportXlsxPath($seed);
 
-        $blob = $this->xlsxPayload($path);
+        $rawPart = $this->xlsxPart($path, 'xl/worksheets/sheet3.xml');
 
-        $this->assertStringContainsString('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>', $blob);
-        $this->assertStringContainsString('<autoFilter ref="A1:T6"/>', $blob);
-        $this->assertStringContainsString('<c r="A1" s="1" t="inlineStr">', $blob);
-        $this->assertStringContainsString('<font><b/>', $blob);
+        $this->assertStringContainsString('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>', $rawPart);
+        $this->assertStringContainsString('<autoFilter ref="A1:T6"/>', $rawPart);
+        $this->assertStringContainsString('<c r="A1" s="1" t="inlineStr">', $rawPart);
+        $this->assertStringContainsString('<font><b/>', $this->xlsxPart($path, 'xl/styles.xml'));
 
-        $worksheet = IOFactory::load($path)->getActiveSheet();
+        $worksheet = IOFactory::load($path)->getSheetByName('Raw Data');
         $this->assertSame('A2', $worksheet->getFreezePane());
         $this->assertSame('A1:T6', $worksheet->getAutoFilter()->getRange());
+
+        @unlink($path);
+    }
+
+    public function test_workbook_has_three_visible_sheets_and_hidden_lists_in_order(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        $spreadsheet = IOFactory::load($path);
+
+        $this->assertSame(['Dashboard', 'ABUSO', 'Raw Data', 'Lists'], $spreadsheet->getSheetNames());
+        $this->assertSame('Dashboard', $spreadsheet->getActiveSheet()->getTitle());
+        $this->assertSame('visible', $spreadsheet->getSheetByName('Dashboard')->getSheetState());
+        $this->assertSame('visible', $spreadsheet->getSheetByName('ABUSO')->getSheetState());
+        $this->assertSame('visible', $spreadsheet->getSheetByName('Raw Data')->getSheetState());
+        $this->assertSame('hidden', $spreadsheet->getSheetByName('Lists')->getSheetState());
+
+        $workbook = $this->xlsxPart($path, 'xl/workbook.xml');
+        $this->assertStringContainsString('<calcPr calcId="191029" fullCalcOnLoad="1"/>', $workbook);
+        $this->assertStringContainsString('name="Lists" sheetId="4" r:id="rId4" state="hidden"', $workbook);
+
+        $contentTypes = $this->xlsxPart($path, '[Content_Types].xml');
+        foreach ([1, 2, 3, 4] as $sheetNumber) {
+            $this->assertStringContainsString('/xl/worksheets/sheet'.$sheetNumber.'.xml', $contentTypes);
+        }
+
+        @unlink($path);
+    }
+
+    public function test_dashboard_has_filters_validations_formulas_and_data_bars(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+        $dashboard = $this->xlsxPart($path, 'xl/worksheets/sheet1.xml');
+
+        // Filter area: labels A4:A8 and yellow dropdown cells B4:B8 defaulting to All.
+        $labels = ['Sekolah', 'Mapel', 'Kelas', 'Guru', 'Assessment'];
+        foreach ($labels as $index => $label) {
+            $row = 4 + $index;
+            $this->assertStringContainsString('<c r="A'.$row.'" s="4" t="inlineStr"><is><t xml:space="preserve">'.$label.'</t>', $dashboard);
+            $this->assertStringContainsString('<c r="B'.$row.'" s="5" t="inlineStr"><is><t xml:space="preserve">All</t>', $dashboard);
+        }
+
+        // Five list validations sourced from workbook-level defined names: Excel
+        // refuses a direct cross-sheet range here.
+        $this->assertStringContainsString('<dataValidations count="5">', $dashboard);
+        $this->assertStringContainsString('type="list"', $dashboard);
+        $this->assertStringContainsString('sqref="B4"', $dashboard);
+        $this->assertStringContainsString('sqref="B8"', $dashboard);
+        $this->assertSame(5, substr_count($dashboard, 'showDropDown="0"'));
+
+        preg_match('/<dataValidations count="5">(.*?)<\/dataValidations>/s', $dashboard, $validations);
+        $this->assertNotEmpty($validations);
+
+        foreach (['ABUSO_Sekolah', 'ABUSO_Mapel', 'ABUSO_Kelas', 'ABUSO_Guru', 'ABUSO_Assessment'] as $definedName) {
+            $this->assertStringContainsString('<formula1>'.$definedName.'</formula1>', $validations[1]);
+        }
+
+        $this->assertStringNotContainsString('Lists!$', $validations[1]);
+
+        // Workbook-level defined names (after <sheets>, before <calcPr>).
+        $workbook = $this->xlsxPart($path, 'xl/workbook.xml');
+        $expectedDefinedNames = [
+            'ABUSO_Sekolah' => 'Lists!$A$2:$A$3',
+            'ABUSO_Mapel' => 'Lists!$B$2:$B$3',
+            'ABUSO_Kelas' => 'Lists!$C$2:$C$3',
+            'ABUSO_Guru' => 'Lists!$D$2:$D$3',
+            'ABUSO_Assessment' => 'Lists!$E$2:$E$3',
+        ];
+
+        foreach ($expectedDefinedNames as $name => $range) {
+            $this->assertStringContainsString(
+                '<definedName name="'.$name.'">'.$range.'</definedName>',
+                $workbook
+            );
+        }
+
+        $this->assertMatchesRegularExpression(
+            '/<\/sheets><definedNames>.*<\/definedNames><calcPr calcId="191029" fullCalcOnLoad="1"\/>/',
+            $workbook
+        );
+
+        // KPI formulas over Raw Data, filtered through B4:B8.
+        $this->assertMatchesRegularExpression('/<c r="B11"[^>]*><f>COUNTIFS\(/', $dashboard);
+        $this->assertStringContainsString("'Raw Data'!\$A\$2:\$A\$6", $dashboard);
+        $this->assertStringContainsString('IF($B$4=&quot;All&quot;,&quot;*&quot;,$B$4)', $dashboard);
+
+        foreach ([12, 13, 14, 15, 16] as $row) {
+            $this->assertMatchesRegularExpression('/<c r="B'.$row.'"[^>]*><f>COUNTIFS\(/', $dashboard);
+        }
+
+        // Status is COLUMNS[16], i.e. Raw Data column Q.
+        $this->assertStringContainsString("'Raw Data'!\$Q\$2:\$Q\$6", $dashboard);
+        $this->assertStringContainsString('&quot;Benar&quot;)', $dashboard);
+        $this->assertStringContainsString('&quot;Belum Dinilai&quot;)', $dashboard);
+
+        $this->assertStringContainsString('<c r="B17" s="22"><f>IFERROR(B12/B11,0)</f></c>', $dashboard);
+
+        foreach ([21, 22, 23, 24, 25] as $row) {
+            $this->assertMatchesRegularExpression('/<c r="B'.$row.'"[^>]*><f>COUNTIFS\(/', $dashboard);
+            $this->assertStringContainsString('<c r="C'.$row.'" s="8"><f>IFERROR(B'.$row.'/$B$11,0)</f></c>', $dashboard);
+        }
+
+        // Formula cells must not carry cached values.
+        preg_match('/<c r="B11"[^>]*>.*?<\/c>/s', $dashboard, $match);
+        $this->assertStringNotContainsString('<v>', $match[0]);
+
+        $this->assertStringContainsString('type="dataBar"', $dashboard);
+        $this->assertStringContainsString('sqref="B12:B16"', $dashboard);
+        $this->assertStringContainsString('sqref="B21:B25"', $dashboard);
+        $this->assertStringContainsString('<cfvo type="min"/>', $dashboard);
+        $this->assertStringContainsString('<cfvo type="max"/>', $dashboard);
+        $this->assertStringNotContainsString('<cfvo type="min" val=', $dashboard);
+        $this->assertStringNotContainsString('<cfvo type="max" val=', $dashboard);
+
+        // Yellow filter fill and the green/red/amber/gray/blue status fills.
+        $styles = $this->xlsxPart($path, 'xl/styles.xml');
+        foreach (['FFFFF2CC', 'FFC6EFCE', 'FFFFC7CE', 'FFFFEB9C', 'FFF2F2F2', 'FFDDEBF7'] as $colour) {
+            $this->assertStringContainsString('<fgColor rgb="'.$colour.'"/>', $styles);
+        }
+
+        $sheet = IOFactory::load($path)->getSheetByName('Dashboard');
+        $rows = $sheet->toArray(null, false, false, false);
+        $this->assertSame(['Sekolah', 'All'], [$rows[3][0], $rows[3][1]]);
+        $this->assertSame('Total Jawaban', $rows[10][0]);
+        $this->assertStringStartsWith('=COUNTIFS(', (string) $sheet->getCell('B11')->getValue());
+        $this->assertSame('=IFERROR(B12/B11,0)', $sheet->getCell('B17')->getValue());
+        $this->assertStringContainsString("'Raw Data'!\$Q\$2", (string) $sheet->getCell('B12')->getValue());
+
+        $this->assertSame('ABUSO_Sekolah', $sheet->getDataValidation('B4')->getFormula1());
+        $this->assertSame('ABUSO_Mapel', $sheet->getDataValidation('B5')->getFormula1());
+        $this->assertSame('ABUSO_Kelas', $sheet->getDataValidation('B6')->getFormula1());
+        $this->assertSame('ABUSO_Guru', $sheet->getDataValidation('B7')->getFormula1());
+        $this->assertSame('ABUSO_Assessment', $sheet->getDataValidation('B8')->getFormula1());
+
+        $definedNameNames = array_map(
+            fn ($definedName) => $definedName->getName(),
+            $sheet->getParent()->getDefinedNames()
+        );
+        sort($definedNameNames);
+        $this->assertSame(
+            ['ABUSO_Assessment', 'ABUSO_Guru', 'ABUSO_Kelas', 'ABUSO_Mapel', 'ABUSO_Sekolah'],
+            $definedNameNames
+        );
+
+        @unlink($path);
+    }
+
+    public function test_abuso_sheet_groups_by_assessment_with_icons_and_aligned_questions(): void
+    {
+        $seed = $this->seedData();
+        $main = $seed['assessment'];
+
+        $second = UserAccount::create([
+            'email' => 'abuso-student-two@test.id',
+            'password' => 'secret',
+            'no_hp' => '0811111105',
+            'role' => 'Siswa',
+        ]);
+
+        StudentProfile::create([
+            'user_id' => $second->id,
+            'nama_lengkap' => 'Siswa Dua',
+            'personal_email' => 'abuso-student-two@test.id',
+            'enrollment_type' => 'B2B',
+            'school_partner_id' => $seed['partner']->id,
+            'nisn' => '11223344',
+        ]);
+
+        $compositionA = SchoolAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'composition_name' => 'Paket A',
+        ]);
+
+        $compositionB = SchoolAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'composition_name' => 'Paket B',
+        ]);
+
+        $mcqCorrect = [['key' => 'A', 'correct' => true], ['key' => 'B', 'correct' => false]];
+
+        // Student one is offered qA1/qA2 only.
+        $qA1 = $this->addQuestion($seed, 'MCQ', $mcqCorrect, 2, $compositionA->id);
+        $qA2 = $this->addQuestion($seed, 'MCQ', $mcqCorrect, 2, $compositionA->id);
+
+        // Student two is offered a disjoint qB1/qB2 set from another paket.
+        $qB1 = $this->addQuestion($seed, 'MCMA', [
+            ['key' => 'O1', 'correct' => true],
+            ['key' => 'O2', 'correct' => true],
+            ['key' => 'O3', 'correct' => false],
+        ], 2, $compositionB->id);
+        $qB2 = $this->addQuestion($seed, 'MCQ', $mcqCorrect, 2, $compositionB->id);
+
+        StudentAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'sac_id' => $compositionA->id,
+            'user_id' => $seed['student']->id,
+        ]);
+
+        StudentAssessmentComposition::create([
+            'school_assessment_id' => $main->id,
+            'sac_id' => $compositionB->id,
+            'user_id' => $second->id,
+        ]);
+
+        // Student one: Benar + Salah.
+        $this->addAnswer($seed, $qA1, 'A', 2);
+        $this->addAnswer($seed, $qA2, 'B', 0);
+
+        // Student two: Parsial + Benar.
+        $this->addAnswer($seed, $qB1, ['O1'], 1, ['student_id' => $second->id]);
+        $this->addAnswer($seed, $qB2, 'A', 2, ['student_id' => $second->id]);
+
+        $path = $this->reportXlsxPath($seed);
+
+        $abuso = IOFactory::load($path)->getSheetByName('ABUSO');
+        $rows = $abuso->toArray(null, false, false, false);
+
+        $this->assertSame(
+            'Assessment: UTS Abuso | Sekolah: SMA Abuso Test | Mapel: Matematika | Kelas: 10-A | Guru: Guru Abuso',
+            $rows[3][0]
+        );
+
+        $this->assertSame(
+            ['No', 'Nama Siswa', 'NISN', 'S1', 'S2', 'S3', 'S4', 'Benar', 'Salah', 'Parsial', 'Kosong', 'Belum', 'Skor', 'Bobot', '%'],
+            $rows[4]
+        );
+
+        // Question columns are aligned by question id (union sorted ascending):
+        // student one fills S1/S2, student two fills S3/S4 and leaves S1/S2 blank.
+        $this->assertSame('✓', $rows[5][3]);
+        $this->assertSame('✗', $rows[5][4]);
+        $this->assertNull($rows[5][5]);
+        $this->assertNull($rows[5][6]);
+        $this->assertSame(1, $rows[5][7]);
+        $this->assertSame(1, $rows[5][8]);
+        $this->assertEquals(2, $rows[5][12]);
+        $this->assertEquals(4, $rows[5][13]);
+        $this->assertEquals(0.5, $rows[5][14]);
+
+        $this->assertNull($rows[6][3]);
+        $this->assertNull($rows[6][4]);
+        $this->assertSame('½', $rows[6][5]);
+        $this->assertSame('✓', $rows[6][6]);
+        $this->assertSame(1, $rows[6][7]);
+        $this->assertSame(0, $rows[6][8]);
+        $this->assertSame(1, $rows[6][9]);
+        $this->assertEquals(3, $rows[6][12]);
+        $this->assertEquals(0.75, $rows[6][14]);
+
+        // Exam total row, then a blank separator row.
+        $this->assertSame('TOTAL', $rows[7][1]);
+        $this->assertSame(2, $rows[7][7]);
+        $this->assertSame(1, $rows[7][8]);
+        $this->assertSame(1, $rows[7][9]);
+        $this->assertEquals(5, $rows[7][12]);
+        $this->assertEquals(8, $rows[7][13]);
+        $this->assertEquals(0.625, $rows[7][14]);
+
+        $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
+
+        // Icon fills: green benar, red salah, amber parsial.
+        $this->assertStringContainsString('<c r="D6" s="9" t="inlineStr">', $abusoPart);
+        $this->assertStringContainsString('<c r="E6" s="10" t="inlineStr">', $abusoPart);
+        $this->assertStringContainsString('<c r="F7" s="11" t="inlineStr">', $abusoPart);
+        $this->assertStringNotContainsString('<c r="F6"', $abusoPart);
+        $this->assertStringNotContainsString('<c r="D7"', $abusoPart);
+
+        // The section row merges across the full block width and abuso has no formulas.
+        $this->assertSame(['A4:O4'], array_values($abuso->getMergeCells()));
+        $this->assertStringContainsString('<mergeCells count="1"><mergeCell ref="A4:O4"/></mergeCells>', $abusoPart);
+        $this->assertStringNotContainsString('<f>', $abusoPart);
+        $this->assertStringNotContainsString(self::SENTINEL_QUESTION_TEXT, $abusoPart);
+
+        @unlink($path);
+    }
+
+    public function test_abuso_icons_cover_all_five_statuses_with_colours(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        $abuso = IOFactory::load($path)->getSheetByName('ABUSO');
+        $rows = $abuso->toArray(null, false, false, false);
+
+        // seedAnsweredAssessment creates Benar, Parsial, Salah, Kosong, Belum in id order.
+        $this->assertSame(['✓', '½', '✗', '○', '…'], array_slice($rows[5], 3, 5));
+
+        $expected = [
+            'D6' => ['C6EFCE', '006100'], // ✓ Benar green
+            'E6' => ['FFEB9C', '9C6500'], // ½ Parsial amber
+            'F6' => ['FFC7CE', '9C0006'], // ✗ Salah red
+            'G6' => ['F2F2F2', '7F7F7F'], // ○ Kosong gray
+            'H6' => ['DDEBF7', '1F4E79'], // … Belum Dinilai blue
+        ];
+
+        foreach ($expected as $cell => [$fill, $font]) {
+            $this->assertSame($fill, $abuso->getStyle($cell)->getFill()->getStartColor()->getRGB(), $cell.' fill');
+            $this->assertSame($font, $abuso->getStyle($cell)->getFont()->getColor()->getRGB(), $cell.' font');
+        }
+
+        @unlink($path);
+    }
+
+    public function test_abuso_sheet_separates_assessment_blocks_with_blank_rows(): void
+    {
+        $seed = $this->seedData();
+
+        $first = $seed['assessment'];
+        $second = SchoolAssessment::create([
+            'user_id' => $seed['teacher']->id,
+            'school_partner_id' => $seed['partner']->id,
+            'school_class_id' => $seed['class']->id,
+            'mapel_id' => $seed['mapel']->id,
+            'assessment_type_id' => $seed['type']->id,
+            'assessment_category' => 'remedial',
+            'title' => 'Remedial Abuso',
+            'semester' => 1,
+            'duration' => 60,
+            'start_date' => now()->subDay(),
+            'end_date' => now()->addDay(),
+        ]);
+
+        $mcq = [['key' => 'A', 'correct' => true], ['key' => 'B', 'correct' => false]];
+
+        $q1 = $this->addQuestion($seed, 'MCQ', $mcq, 2, null, $first);
+        $q2 = $this->addQuestion($seed, 'MCQ', $mcq, 2, null, $second);
+
+        $this->addAnswer($seed, $q1, 'A', 2, [], $first);
+        $this->addAnswer($seed, $q2, 'B', 0, [], $second);
+
+        $path = $this->reportXlsxPath($seed);
+
+        $abuso = IOFactory::load($path)->getSheetByName('ABUSO');
+        $rows = $abuso->toArray(null, false, false, false);
+
+        // Block one: section 4, header 5, student 6, total 7, blank 8.
+        $this->assertSame('Assessment: UTS Abuso | Sekolah: SMA Abuso Test | Mapel: Matematika | Kelas: 10-A | Guru: Guru Abuso', $rows[3][0]);
+        $this->assertSame('TOTAL', $rows[6][1]);
+
+        // Blank separator row between exams.
+        $this->assertNull($rows[7][0]);
+        $this->assertNull($rows[7][1]);
+
+        // Block two starts on the next row.
+        $this->assertSame('Assessment: Remedial Abuso | Sekolah: SMA Abuso Test | Mapel: Matematika | Kelas: 10-A | Guru: Guru Abuso', $rows[8][0]);
+        $this->assertSame('TOTAL', $rows[11][1]);
+
+        $this->assertSame(['A4:L4', 'A9:L9'], array_values($abuso->getMergeCells()));
+
+        $abusoPart = $this->xlsxPart($path, 'xl/worksheets/sheet2.xml');
+        $this->assertStringContainsString('<mergeCells count="2">', $abusoPart);
+
+        @unlink($path);
+    }
+
+    public function test_raw_data_has_exactly_the_display_columns_and_no_meta_keys(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        $raw = $this->loadedSheet($path, 'Raw Data');
+        $this->assertSame(AbusoAnswerReportService::COLUMNS, $raw[0]);
+        $this->assertSame(20, count($raw[0]));
+        $this->assertCount(6, $raw);
+
+        $rawPart = $this->xlsxPart($path, 'xl/worksheets/sheet3.xml');
+
+        foreach (['__assessment_id', '__student_id', '__question_id'] as $metaKey) {
+            $this->assertStringNotContainsString($metaKey, $rawPart);
+        }
+
+        $this->assertStringContainsString('<autoFilter ref="A1:T6"/>', $rawPart);
+
+        @unlink($path);
+    }
+
+    public function test_lists_sheet_is_sorted_with_all_first_and_feeds_the_dropdowns(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        $lists = $this->loadedSheet($path, 'Lists');
+
+        $this->assertSame(['Sekolah', 'Mapel', 'Kelas', 'Guru', 'Assessment'], $lists[0]);
+        $this->assertSame(['All', 'SMA Abuso Test'], [$lists[1][0], $lists[2][0]]);
+        $this->assertSame(['All', 'Matematika'], [$lists[1][1], $lists[2][1]]);
+        $this->assertSame(['All', '10-A'], [$lists[1][2], $lists[2][2]]);
+        $this->assertSame(['All', 'Guru Abuso'], [$lists[1][3], $lists[2][3]]);
+        $this->assertSame(['All', 'UTS Abuso'], [$lists[1][4], $lists[2][4]]);
+
+        @unlink($path);
+    }
+
+    public function test_workbook_package_is_valid_and_reads_every_sheet(): void
+    {
+        $seed = $this->seedAnsweredAssessment();
+        $path = $this->reportXlsxPath($seed);
+
+        if (function_exists('exec')) {
+            $output = [];
+            $exitCode = 0;
+            @exec('unzip -t '.escapeshellarg($path).' 2>&1', $output, $exitCode);
+
+            if ($output !== []) {
+                $this->assertSame(0, $exitCode, implode("\n", $output));
+            }
+        }
+
+        $spreadsheet = IOFactory::load($path);
+
+        foreach ($spreadsheet->getAllSheets() as $sheet) {
+            $this->assertGreaterThanOrEqual(1, $sheet->getHighestRow());
+            $this->assertNotSame('', (string) $sheet->getTitle());
+        }
+
+        $this->assertSame(6, $spreadsheet->getSheetByName('Raw Data')->getHighestRow());
+        $this->assertSame(27, $spreadsheet->getSheetByName('Dashboard')->getHighestRow());
+
+        // LibreOffice conversion is optional: only assert when soffice exists.
+        if (function_exists('exec') && trim((string) @shell_exec('command -v soffice 2>/dev/null')) !== '') {
+            $outDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'abuso-lo-'.uniqid();
+            @mkdir($outDir, 0775, true);
+
+            $output = [];
+            $exitCode = 0;
+            @exec(
+                'soffice --headless --convert-to xlsx --outdir '.escapeshellarg($outDir).' '.escapeshellarg($path).' 2>&1',
+                $output,
+                $exitCode
+            );
+
+            $this->assertSame(0, $exitCode, implode("\n", $output));
+
+            $converted = glob($outDir.DIRECTORY_SEPARATOR.'*.xlsx') ?: [];
+            $this->assertNotEmpty($converted);
+
+            foreach ($converted as $file) {
+                @unlink($file);
+            }
+
+            @rmdir($outDir);
+        }
 
         @unlink($path);
     }
@@ -648,7 +1133,12 @@ class AbusoAnswerReportTest extends TestCase
         $zip = new ZipArchive;
         $this->assertTrue($zip->open($path) === true);
         $this->assertNotFalse($zip->locateName('xl/workbook.xml'));
-        $this->assertNotFalse($zip->locateName('xl/worksheets/sheet1.xml'));
+
+        foreach ([1, 2, 3, 4] as $sheetNumber) {
+            $this->assertNotFalse($zip->locateName('xl/worksheets/sheet'.$sheetNumber.'.xml'));
+        }
+
+        $this->assertStringContainsString('state="hidden"', (string) $zip->getFromName('xl/workbook.xml'));
         $zip->close();
 
         @unlink($path);
@@ -854,7 +1344,13 @@ class AbusoAnswerReportTest extends TestCase
             ]),
         ];
 
-        $this->assertSame($expected, $rows);
+        $stripMeta = function (array $row): array {
+            return array_filter($row, fn ($key) => ! str_starts_with((string) $key, '__'), ARRAY_FILTER_USE_KEY);
+        };
+
+        $this->assertSame($expected, array_map($stripMeta, $rows));
+        $this->assertSame($main->id, $rows[0]['__assessment_id']);
+        $this->assertSame($remedial->id, $rows[1]['__assessment_id']);
         $this->assertSame([[1, 2], [2, 2]], $progress);
     }
 
@@ -991,7 +1487,7 @@ class AbusoAnswerReportTest extends TestCase
         $this->assertStringContainsString('.xlsx', (string) $download->headers->get('content-disposition'));
 
         $path = $download->baseResponse->getFile()->getPathname();
-        $sheet = IOFactory::load($path)->getActiveSheet()->toArray(null, false, false, false);
+        $sheet = IOFactory::load($path)->getSheetByName('Raw Data')->toArray(null, false, false, false);
 
         $this->assertSame(AbusoAnswerReportService::COLUMNS, $sheet[0]);
         $this->assertCount(6, $sheet);
@@ -1036,6 +1532,13 @@ class AbusoAnswerReportTest extends TestCase
         $innerZip = new ZipArchive;
         $this->assertTrue($innerZip->open($innerPath) === true);
         $this->assertNotFalse($innerZip->locateName('xl/workbook.xml'));
+        $innerWorkbook = (string) $innerZip->getFromName('xl/workbook.xml');
+        $this->assertStringContainsString('name="Dashboard"', $innerWorkbook);
+        $this->assertStringContainsString('name="ABUSO"', $innerWorkbook);
+        $this->assertStringContainsString('name="Raw Data"', $innerWorkbook);
+        $this->assertStringContainsString('name="Lists"', $innerWorkbook);
+        $this->assertStringContainsString('state="hidden"', $innerWorkbook);
+        $this->assertNotFalse($innerZip->locateName('xl/worksheets/sheet4.xml'));
         $innerZip->close();
 
         @unlink($innerPath);

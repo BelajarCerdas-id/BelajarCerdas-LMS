@@ -553,7 +553,7 @@ class AbusoController extends Controller
                     $groupTotal
                 );
 
-                $this->writer->write($rows, $xlsxPath, (string) $group['name']);
+                $this->writer->write($rows, $xlsxPath);
 
                 if (! $zip->addFile($xlsxPath, $entryName)) {
                     throw new \RuntimeException('Gagal menambahkan file ke ZIP ABUSO: '.$entryName);

@@ -574,6 +574,11 @@ class AbusoAnswerReportService
                     'Diperbarui' => $answer?->updated_at
                         ? Carbon::parse($answer->updated_at)->format('Y-m-d H:i')
                         : '',
+                    // Internal grouping/alignment keys for the XLSX writer only.
+                    // They follow the display columns and are never exported.
+                    '__assessment_id' => $assessmentId,
+                    '__student_id' => (int) $studentId,
+                    '__question_id' => (int) $questionId,
                 ];
             }
         }
