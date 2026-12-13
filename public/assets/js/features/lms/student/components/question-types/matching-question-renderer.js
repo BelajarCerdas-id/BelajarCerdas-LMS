@@ -47,7 +47,7 @@ function drawStudentMatchingLines() {
     if (!container) return;
 
     const svg = container.querySelector('.matching-lines');
-    svg.innerHTML = '';
+    svg.replaceChildren();
 
     const cRect = container.getBoundingClientRect();
 
@@ -95,7 +95,7 @@ function drawCorrectMatchingLines() {
         const svg = container.querySelector('.matching-lines');
         if (!svg) return;
 
-        svg.innerHTML = '';
+        svg.replaceChildren();
 
         const cRect = container.getBoundingClientRect();
 

@@ -668,15 +668,22 @@
 @endif
 
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+    .custom-scrollbar-light { scrollbar-color: rgba(255,255,255,0.2) transparent; scrollbar-width: thin; }
+
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 4px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
-    
+
+    .custom-scrollbar-light { scrollbar-width: auto; }
     .custom-scrollbar-light::-webkit-scrollbar { width: 4px; }
     .custom-scrollbar-light::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar-light::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 10px; }
     .custom-scrollbar-light::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.4); }
+    }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 

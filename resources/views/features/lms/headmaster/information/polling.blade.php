@@ -499,8 +499,12 @@
     </script>
 
     <style>
+        .custom-scrollbar { scrollbar-color: #E2E8F0 transparent; scrollbar-width: thin; }
+        @supports not (scrollbar-color: auto) {
+        .custom-scrollbar { scrollbar-width: auto; }
         .custom-scrollbar::-webkit-scrollbar { width: 6px; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #E2E8F0; border-radius: 10px; }
         .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #CBD5E1; }
+        }
     </style>
 @endif

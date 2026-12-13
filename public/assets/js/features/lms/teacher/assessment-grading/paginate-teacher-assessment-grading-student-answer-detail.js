@@ -1178,7 +1178,7 @@ function drawMatchingLines(container) {
     const svg = container.querySelector('.matching-lines');
     if (!svg) return;
 
-    svg.innerHTML = '';
+    svg.replaceChildren();
 
     // supaya SVG selalu mengikuti container
     svg.setAttribute('width', container.offsetWidth);

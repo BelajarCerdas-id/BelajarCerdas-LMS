@@ -407,7 +407,7 @@ function drawMatchingLines(container, pairs) {
     const centerLine = container.querySelector('.matching-center-line');
     if (!svg || !centerLine) return;
 
-    svg.innerHTML = '';
+    svg.replaceChildren();
 
     const cRect = container.getBoundingClientRect();
     const centerX = centerLine.getBoundingClientRect().left - cRect.left;

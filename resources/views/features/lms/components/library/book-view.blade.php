@@ -69,6 +69,13 @@ gap:20px;
 overflow-x:auto;
 padding-bottom:10px;
 scroll-behavior:smooth;
+scrollbar-color:#ddd transparent;
+scrollbar-width:thin;
+}
+
+@supports not (scrollbar-color: auto) {
+.related-scroll{
+scrollbar-width:auto;
 }
 
 .related-scroll::-webkit-scrollbar{
@@ -78,6 +85,7 @@ height:6px;
 .related-scroll::-webkit-scrollbar-thumb{
 background:#ddd;
 border-radius:10px;
+}
 }
 
 /* RELATED CARD */
@@ -643,7 +651,7 @@ Semua PPT Lainnya
 
 @endif
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js" integrity="sha384-uLiAv4VcjM5H2Jsqzl8EajEaxPugj1CIzQaCjQ8c5//vC+elhxO5pZfXGxoLQi1W" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
 <script>
 
@@ -826,7 +834,7 @@ async function loadThumbs(){
 
 const container = document.getElementById("pptThumbs");
 
-container.innerHTML = "";
+container.replaceChildren();
 
 for(let i=1;i<=pdfDoc.numPages;i++){
 

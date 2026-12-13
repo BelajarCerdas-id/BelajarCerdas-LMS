@@ -2475,7 +2475,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function appendDocumentOptions(select, items, placeholder) {
         if (!select) return;
 
-        select.innerHTML = '';
+        select.replaceChildren();
 
         const firstOption = document.createElement('option');
         firstOption.value = '';

@@ -123,7 +123,7 @@ function openMateriModal(title, meetingDate, fileUrl) {
     dateElement.textContent = `Dirilis: ${meetingDate}`;
 
     // RESET
-    previewContainer.innerHTML = '';
+    previewContainer.replaceChildren();
 
     // VALIDASI KOSONG
     if (!fileUrl || fileUrl === '/lms-contents/') {

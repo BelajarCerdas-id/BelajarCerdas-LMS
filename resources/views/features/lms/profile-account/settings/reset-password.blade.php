@@ -43,7 +43,7 @@
                                         <i class="fa-solid fa-lock absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"></i>
 
                                         <input id="currentPasswordInput" type="password" name="current_password"
-                                        
+                                            autocomplete="current-password"
                                             placeholder="Masukkan kata sandi lama" class="w-full h-14 pl-12 pr-12 rounded-xl border border-gray-300 bg-gray-50 
                                             focus:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition">
 
@@ -68,7 +68,7 @@
                                         <i class="fa-solid fa-key absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"></i>
 
                                         <input id="newPasswordInput" type="password" name="new_password"
-                                        
+                                            autocomplete="new-password"
                                             placeholder="Masukkan kata sandi baru" class="w-full h-14 pl-12 pr-12 rounded-xl border border-gray-300 bg-gray-50 
                                             focus:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition">
 
@@ -93,6 +93,7 @@
                                         <i class="fa-solid fa-shield-halved absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"></i>
 
                                         <input id="confirmPasswordInput" type="password" name="new_password_confirmation" 
+                                            autocomplete="new-password"
                                             placeholder="Konfirmasi kata sandi baru" class="w-full h-14 pl-12 pr-12 rounded-xl border border-gray-300 
                                             bg-gray-50 focus:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition">
 

@@ -537,15 +537,7 @@ $(document).off('click', '.btn-promote-to-next-class').on('click', '.btn-promote
         majorSelect.append(`<option value="" class="hidden">Pilih Jurusan</option>`);
         classSelect.append(`<option value="" class="hidden">Pilih Kelas Tujuan</option>`);
 
-        const grouped = {};
-
-        response.classes.forEach(item => {
-            if (!grouped[item.tahun_ajaran]) {
-                grouped[item.tahun_ajaran] = [];
-            }
-
-            grouped[item.tahun_ajaran].push(item);
-        });
+        const grouped = Object.groupBy(response.classes, item => item.tahun_ajaran);
 
         Object.keys(grouped).forEach(year => {
             yearSelect.append(`<option value="${year}">${year}</option>`);
@@ -862,14 +854,7 @@ $(document).off('click', '.btn-repeat-class').on('click', '.btn-repeat-class', f
         yearSelect.append(`<option value="" class="hidden">Pilih Tahun Ajaran </option>`);
         classSelect.append(`<option value="" class="hidden">Pilih Kelas Tujuan</option>`);
 
-        const grouped = {};
-
-        classes.forEach(item => {
-            if (!grouped[item.tahun_ajaran]) {
-                grouped[item.tahun_ajaran] = [];
-            }
-            grouped[item.tahun_ajaran].push(item);
-        });
+        const grouped = Object.groupBy(classes, item => item.tahun_ajaran);
 
         Object.keys(grouped).forEach(year => {
             yearSelect.append(`<option value="${year}">${year}</option>`);
@@ -1086,14 +1071,7 @@ $(document).off('click', '.btn-move-class').on('click', '.btn-move-class', funct
         yearSelect.append(`<option value="" class="hidden">Pilih Tahun Ajaran </option>`);
         classSelect.append(`<option value="" class="hidden">Pilih Kelas Tujuan</option>`);
 
-        const grouped = {};
-
-        classes.forEach(item => {
-            if (!grouped[item.tahun_ajaran]) {
-                grouped[item.tahun_ajaran] = [];
-            }
-            grouped[item.tahun_ajaran].push(item);
-        });
+        const grouped = Object.groupBy(classes, item => item.tahun_ajaran);
 
         Object.keys(grouped).forEach(year => {
             yearSelect.append(`<option value="${year}">${year}</option>`);
@@ -1311,14 +1289,7 @@ $(document).off('click', '.btn-move-major').on('click', '.btn-move-major', funct
         yearSelect.append(`<option value="" class="hidden">Pilih Tahun Ajaran </option>`);
         majorSelect.append(`<option value="" class="hidden">Pilih Jurusan Tujuan</option>`);
 
-        const grouped = {};
-
-        classes.forEach(item => {
-            if (!grouped[item.tahun_ajaran]) {
-                grouped[item.tahun_ajaran] = [];
-            }
-            grouped[item.tahun_ajaran].push(item);
-        });
+        const grouped = Object.groupBy(classes, item => item.tahun_ajaran);
 
         Object.keys(grouped).forEach(year => {
             yearSelect.append(`<option value="${year}">${year}</option>`);

@@ -202,7 +202,7 @@
         .then(data => {
 
             const container = document.getElementById('mapel_container');
-            container.innerHTML = '';
+            container.replaceChildren();
 
             data.forEach(mapel => {
 

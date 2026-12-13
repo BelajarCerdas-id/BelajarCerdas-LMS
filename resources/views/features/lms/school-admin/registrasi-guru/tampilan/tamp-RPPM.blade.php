@@ -355,11 +355,14 @@
     <link
         rel="stylesheet"
         href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"
+        integrity="sha384-PPIZEGYM1v8zp5Py7UjFb79S58UeqCL9pYVnVPURKEqvioPROaVAJKKLzvH2rDnI"
+        crossorigin="anonymous"
+        referrerpolicy="no-referrer"
     >
 
-    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
-    <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.6/dist/docx-preview.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.6/dist/docx-preview.min.js" integrity="sha384-kKPxR3hMxt6X0EM6PYDjS3F8X1XaTZE4HfBd4Fv6CRcS+KuEy/P0itqZAIkg7JCR" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
     <style>
         * {
@@ -5139,7 +5142,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
 
-        pageList.innerHTML = '';
+        pageList.replaceChildren();
 
 
         const pages =
@@ -5489,7 +5492,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function fillAcademicDropdown(select, items, emptyText) {
         if (!select) return;
 
-        select.innerHTML = '';
+        select.replaceChildren();
 
         const first = document.createElement('option');
         first.value = '';

@@ -104,25 +104,23 @@ function buildTkaTryoutInsightData(response) {
     if (!data) return null;
 
     const sessions = Array.isArray(data.sessions)
-        ? data.sessions
-            .slice()
-            .sort(function (a, b) {
-                const dateA = String(a.date_iso || '');
-                const dateB = String(b.date_iso || '');
+        ? data.sessions.toSorted(function (a, b) {
+            const dateA = String(a.date_iso || '');
+            const dateB = String(b.date_iso || '');
 
-                if (dateA !== dateB) {
-                    return dateB.localeCompare(dateA);
-                }
+            if (dateA !== dateB) {
+                return dateB.localeCompare(dateA);
+            }
 
-                const sessionA = Number(a.session_number || 0);
-                const sessionB = Number(b.session_number || 0);
+            const sessionA = Number(a.session_number || 0);
+            const sessionB = Number(b.session_number || 0);
 
-                if (sessionA !== sessionB) {
-                    return sessionB - sessionA;
-                }
+            if (sessionA !== sessionB) {
+                return sessionB - sessionA;
+            }
 
-                return Number(b.id || 0) - Number(a.id || 0);
-            })
+            return Number(b.id || 0) - Number(a.id || 0);
+        })
         : [];
 
     if (!sessions.length) return null;
@@ -275,13 +273,13 @@ function buildTkaTryoutInsightData(response) {
     });
 
     const bestSubject = latestSubjects.length
-        ? [...latestSubjects].sort(function (a, b) {
+        ? latestSubjects.toSorted(function (a, b) {
             return b.score - a.score;
         })[0]
         : null;
 
     const weakestSubject = latestSubjects.length
-        ? [...latestSubjects].sort(function (a, b) {
+        ? latestSubjects.toSorted(function (a, b) {
             return a.score - b.score;
         })[0]
         : null;
@@ -668,7 +666,7 @@ function renderTkaTryoutInsightRecommendationCard(data, recommendation) {
 function renderTkaTryoutInsightSubjectSummary(data) {
     const subjects = data.latestSubjects || [];
 
-    const sortedSubjects = [...subjects].sort(function (a, b) {
+    const sortedSubjects = subjects.toSorted(function (a, b) {
         return b.score - a.score;
     });
 
@@ -879,7 +877,7 @@ function renderTkaTryoutInsightDetail(data) {
 
 function renderTkaTryoutDetailPeriod(period, comparisonMap) {
     const sessions = Array.isArray(period.sessions)
-        ? [...period.sessions].sort(function (a, b) {
+        ? period.sessions.toSorted(function (a, b) {
             const dateA = String(a.date_iso || '');
             const dateB = String(b.date_iso || '');
 
@@ -1155,9 +1153,7 @@ function buildTkaTryoutSessionComparisonMap(sessions) {
     const comparisonMap = {};
     const previousCompletedBySubject = {};
 
-    const sortedSessions = [
-        ...(Array.isArray(sessions) ? sessions : [])
-    ].sort(function (a, b) {
+    const sortedSessions = (Array.isArray(sessions) ? sessions : []).toSorted(function (a, b) {
         const dateA = String(a.date_iso || '');
         const dateB = String(b.date_iso || '');
 
@@ -1367,7 +1363,7 @@ function getTkaTryoutAttentionSubject(data) {
         return null;
     }
 
-    return [...data.attentionSubjects].sort(function (a, b) {
+    return data.attentionSubjects.toSorted(function (a, b) {
         return a.difference - b.difference;
     })[0];
 }

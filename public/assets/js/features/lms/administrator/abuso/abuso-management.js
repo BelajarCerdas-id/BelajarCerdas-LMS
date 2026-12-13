@@ -376,7 +376,7 @@
             return;
         }
         if (!groups.length) {
-            els.tableBody.innerHTML = '';
+            els.tableBody.replaceChildren();
             if (els.empty) {
                 els.empty.classList.remove('hidden');
                 els.empty.classList.add('flex');

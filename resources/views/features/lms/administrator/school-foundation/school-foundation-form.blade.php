@@ -219,7 +219,8 @@
 
                                             <div class="relative">
                                                 <input type="password" id="password" name="password" class="w-full border border-gray-200 rounded-lg px-4 pr-12 h-12 
-                                                    outline-none text-sm" placeholder="Masukkan Password">
+                                                    outline-none text-sm" placeholder="Masukkan Password"
+                                                    autocomplete="new-password">
 
                                                 <button type="button" onclick="togglePassword('password', this)" class="absolute right-4 top-1/2 -translate-y-1/2 
                                                     text-gray-500 hover:text-primary">

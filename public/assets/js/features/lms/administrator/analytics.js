@@ -587,7 +587,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (total === 0) {
             info.textContent = 'Tidak ada data aktivitas';
-            controls.innerHTML = '';
+            controls.replaceChildren();
             return;
         }
 

@@ -334,6 +334,22 @@
 =                     Scrollbar                           =
 =========================================================*/
 
+#uploadManagerBody{
+
+    scrollbar-color:#cbd5e1 transparent;
+
+    scrollbar-width:thin;
+
+}
+
+@supports not (scrollbar-color: auto) {
+
+#uploadManagerBody{
+
+    scrollbar-width:auto;
+
+}
+
 #uploadManagerBody::-webkit-scrollbar{
 
     width:8px;
@@ -351,6 +367,8 @@
 #uploadManagerBody::-webkit-scrollbar-track{
 
     background:transparent;
+
+}
 
 }
 

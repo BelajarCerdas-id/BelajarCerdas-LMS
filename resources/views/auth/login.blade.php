@@ -87,7 +87,7 @@
                     <div class="relative w-full flex items-center" style="position: relative; width: 100%;">
                         <input id="passwordInput" type="password" name="password" placeholder="Masukkan password" class="w-full h-10 sm:h-11 px-3.5 sm:px-4 pr-11 rounded-xl border border-gray-300 outline-none text-xs sm:text-sm transition-all duration-200" 
                             style="padding-right: 2.75rem;"
-                            autocomplete="OFF">
+                            autocomplete="current-password">
                         <button type="button" onclick="togglePassword('passwordInput', this)"
                             class="toggle-password-btn text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
                             style="position: absolute; right: 12px; top: 0; bottom: 0; margin-top: auto; margin-bottom: auto; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border: none; background: transparent; padding: 0; cursor: pointer; z-index: 10; transform: none; translate: none;">

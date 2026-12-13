@@ -712,7 +712,7 @@
     }
 
     function render() {
-        grid.innerHTML = '';
+        grid.replaceChildren();
 
         const list = currentList();
         const node = currentNode();

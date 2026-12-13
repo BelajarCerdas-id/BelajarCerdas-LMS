@@ -324,10 +324,14 @@
     </div>
 
     <style>
+        .custom-scrollbar { scrollbar-color: #e2e8f0 transparent; scrollbar-width: thin; }
+        @supports not (scrollbar-color: auto) {
+        .custom-scrollbar { scrollbar-width: auto; }
         .custom-scrollbar::-webkit-scrollbar { width: 4px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
         .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
+        }
     </style>
 
     <script>
@@ -344,7 +348,7 @@
             iconBox.className = `w-12 h-12 rounded-xl flex items-center justify-center text-xl shrink-0 ${bgColorClass} ${textColorClass}`;
             
             // Generate List
-            listBox.innerHTML = '';
+            listBox.replaceChildren();
             if (Object.keys(breakdownData).length === 0) {
                 listBox.innerHTML = `<p class="text-sm text-slate-500 italic text-center py-4">Belum ada data ${title} yang diunggah.</p>`;
             } else {

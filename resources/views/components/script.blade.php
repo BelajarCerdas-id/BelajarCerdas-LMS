@@ -84,7 +84,7 @@
     <link rel="stylesheet" href="{{ asset('assets/css/BelajarCerdas.css') }}?v={{ file_exists(public_path('assets/css/BelajarCerdas.css')) ? filemtime(public_path('assets/css/BelajarCerdas.css')) : time() }}">
 
     <!-- jQuery CDN -->
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js" integrity="sha384-vtXRMe3mGCbOeY7l30aIg8H9p3GdeSe4IFlP6G8JMa7o7lXvnz3GFKzPxzJdPfGK" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
     <!-- Chart.js CDN -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -113,23 +113,23 @@
 
     <!-- Asynchronously load Font Awesome (or self-host) -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css"
+        integrity="sha384-h/hnnw1Bi4nbpD6kE7nYfCXzovi622sY5WBxww8ARKwpdLj5kUWjRuyiXaD1U2JT"
+        crossorigin="anonymous" referrerpolicy="no-referrer"
         media="print" onload="this.media='all'">
     <noscript>
-        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css">
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css"
+            integrity="sha384-h/hnnw1Bi4nbpD6kE7nYfCXzovi622sY5WBxww8ARKwpdLj5kUWjRuyiXaD1U2JT"
+            crossorigin="anonymous" referrerpolicy="no-referrer">
     </noscript>
 
     <style>
+        /* Light mode is enforced globally (see resources/css/app.css:
+           color-scheme: light !important, background/color !important), so no
+           prefers-color-scheme dark override is needed here. */
         :root, html, body {
             color-scheme: light !important;
             background-color: #ffffff !important;
             min-height: 100vh;
-        }
-        @media (prefers-color-scheme: dark) {
-            :root, html, body {
-                color-scheme: light !important;
-                background-color: #ffffff !important;
-                color: #1e293b !important;
-            }
         }
 
         /* Global Select Dropdown Chevron Styling */

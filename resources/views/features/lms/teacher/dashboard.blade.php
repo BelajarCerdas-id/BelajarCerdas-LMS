@@ -743,10 +743,14 @@
     </div>
 </div>
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
 </style>
 
 <script src="{{ asset('assets/js/features/lms/teacher/dashboard/paginate-teacher-assessment-cheating-history.js') }}"></script>
@@ -915,7 +919,7 @@
         document.getElementById('vote-question-text').textContent = question;
         
         const container = document.getElementById('vote-options-container');
-        container.innerHTML = ''; 
+        container.replaceChildren(); 
         
         const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
         const submitBtn = document.getElementById('btn-submit-vote');

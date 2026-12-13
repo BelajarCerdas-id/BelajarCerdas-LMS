@@ -36,10 +36,13 @@ gap:20px;
 overflow-x:auto;
 padding-bottom:10px;
 scroll-behavior:smooth;
+scrollbar-width:none;
 }
 
+@supports not (scrollbar-color: auto) {
 .book-row::-webkit-scrollbar{
 display:none;
+}
 }
 
 /* BOOK CARD */

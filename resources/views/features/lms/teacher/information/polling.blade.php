@@ -379,10 +379,14 @@
 @endif
 
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 6px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
     @keyframes slide-up {
         from { opacity: 0; transform: translateY(10px); }
         to { opacity: 1; transform: translateY(0); }
@@ -568,7 +572,7 @@
         document.getElementById('vote-question-text').textContent = question;
         
         const container = document.getElementById('voteOptionsContainer');
-        container.innerHTML = ''; 
+        container.replaceChildren(); 
         
         const submitBtn = document.getElementById('btn-submit-vote');
         

@@ -283,17 +283,10 @@ function renderTkaTryoutSubjectList(response, options) {
     $(listId).removeClass('hidden').empty();
     $(emptyId).addClass('hidden');
 
-    const groupedSubjects = {};
-
-    subjects.forEach(item => {
-        const date = item?.subject_date ?? 'unknown';
-
-        if (!groupedSubjects[date]) {
-            groupedSubjects[date] = [];
-        }
-
-        groupedSubjects[date].push(item);
-    });
+    const groupedSubjects = Object.groupBy(
+        subjects,
+        item => item?.subject_date ?? 'unknown'
+    );
 
     Object.keys(groupedSubjects).sort().forEach(date => {
         const dateSubjects = groupedSubjects[date];

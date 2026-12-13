@@ -605,7 +605,7 @@
         description.textContent = `Semua file ${folders[state.folder].label} milik ${state.teacher?.name || 'guru'}.`;
         btnBack.classList.remove('hidden');
 
-        grid.innerHTML = '';
+        grid.replaceChildren();
         clearEmpty();
         loading.classList.remove('hidden');
         toolbar.classList.add('hidden');
@@ -649,7 +649,7 @@
         );
 
         if (!rows.length) {
-            grid.innerHTML = '';
+            grid.replaceChildren();
             setEmpty(
                 'Folder masih kosong',
                 'Belum ada file yang pernah disimpan oleh guru ini.'

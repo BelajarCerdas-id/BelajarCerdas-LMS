@@ -114,6 +114,12 @@ $('#submit-button').on('click', function (e) {
 
 // Explicit Enter key handler on form inputs for complete reliability
 $('#form-login input').on('keydown', function (e) {
+    const nativeEvent = e.originalEvent || e;
+
+    if (nativeEvent.isComposing || e.keyCode === 229) {
+        return;
+    }
+
     if (e.key === 'Enter' || e.keyCode === 13) {
         e.preventDefault();
         handleLoginSubmit(e);

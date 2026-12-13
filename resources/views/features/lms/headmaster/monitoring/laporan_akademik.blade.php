@@ -246,8 +246,12 @@
     </div>
 
     <style>
+        .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+        @supports not (scrollbar-color: auto) {
+        .custom-scrollbar { scrollbar-width: auto; }
         .custom-scrollbar::-webkit-scrollbar { width: 5px; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        }
         @keyframes shimmer { 0% { background-position: -2rem 0; } 100% { background-position: 2rem 0; } }
     </style>
 

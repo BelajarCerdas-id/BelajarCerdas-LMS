@@ -134,10 +134,14 @@
 </dialog>
 
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 #f1f5f9; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 4px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
 </style>
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
@@ -197,7 +201,7 @@ async function initCalendar() {
         const year = date.getFullYear();
         const month = date.getMonth();
         document.getElementById('calendar-month-year').innerText = `${monthNames[month]} ${year} `;
-        daysEl.innerHTML = "";
+        daysEl.replaceChildren();
 
         const firstDay = new Date(year, month, 1).getDay();
         const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -251,7 +255,7 @@ async function initCalendar() {
 
     function renderSideList(year, month) {
         const listEl = document.getElementById('event-list');
-        listEl.innerHTML = "";
+        listEl.replaceChildren();
         let prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
 
         // 1. Kumpulkan Event User untuk mencari Bulk (Rentang Tanggal)

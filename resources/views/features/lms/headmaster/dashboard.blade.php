@@ -919,6 +919,16 @@
 
 <style>
     /* Custom Scrollbar */
+    .custom-scrollbar {
+        scrollbar-color: #E2E8F0 transparent;
+        scrollbar-width: thin;
+    }
+
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar {
+        scrollbar-width: auto;
+    }
+
     .custom-scrollbar::-webkit-scrollbar {
         width: 4px;
     }
@@ -934,6 +944,7 @@
 
     .custom-scrollbar::-webkit-scrollbar-thumb:hover {
         background: #CBD5E1;
+    }
     }
 
     /* Smooth transitions */
@@ -1067,7 +1078,7 @@
                                         'input[name="target[]"]:checked'
                                     ).length > 0
                                 ) {
-                                    errorTarget.innerHTML = '';
+                                    errorTarget.replaceChildren();
                                 }
 
                             }

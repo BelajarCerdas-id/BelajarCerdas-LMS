@@ -191,10 +191,14 @@
     .mapel-pill { cursor: grab; display: flex; flex-direction: column; overflow: hidden; position: relative; user-select: none; }
     .mapel-pill:active { cursor: grabbing; transform: scale(0.98); }
     
+    .custom-scrollbar { scrollbar-color: #cbd5e1 #f1f5f9; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { height: 6px; width: 5px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 10px; margin: 2px; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
 </style>
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
@@ -344,7 +348,7 @@
     // ==========================================
     async function loadGuruMapel(classId) {
         document.getElementById('loading-guru').classList.remove('hidden');
-        sidebar.innerHTML = '';
+        sidebar.replaceChildren();
 
         try {
             const url = `/lms/{{ $schoolId }}/teacher-schedule/get-data/${classId}`;

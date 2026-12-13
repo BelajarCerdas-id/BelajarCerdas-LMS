@@ -1248,10 +1248,14 @@
 
 
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 6px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
     
     @keyframes wiggle {
         0%, 100% { transform: rotate(-3deg); }

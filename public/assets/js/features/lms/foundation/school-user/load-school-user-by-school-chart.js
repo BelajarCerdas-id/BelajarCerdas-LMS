@@ -19,7 +19,7 @@ function loadSchoolUserChartBySchool() {
 
         resetSchoolUserChartState(canvas, loading, empty);
 
-        select.innerHTML = '';
+        select.replaceChildren();
 
         const option = document.createElement('option');
         option.value = '';
@@ -45,7 +45,7 @@ function loadSchoolUserChartBySchool() {
     select.classList.add('opacity-60', 'cursor-default', 'bg-slate-50');
     select.classList.remove('cursor-pointer');
 
-    select.innerHTML = '';
+    select.replaceChildren();
 
     const loadingOption = document.createElement('option');
     loadingOption.value = '';
@@ -63,7 +63,7 @@ function loadSchoolUserChartBySchool() {
                 schoolUserBySchoolData = [];
                 schoolUserBySchoolRoles = [];
 
-                select.innerHTML = '';
+                select.replaceChildren();
 
                 const emptyOption = document.createElement('option');
                 emptyOption.value = '';
@@ -90,7 +90,7 @@ function loadSchoolUserChartBySchool() {
 
             schoolUserBySchoolRoles = sortSchoolUserRoles(roles);
 
-            select.innerHTML = '';
+            select.replaceChildren();
 
             const allOption = document.createElement('option');
             allOption.value = '';
@@ -132,7 +132,7 @@ function loadSchoolUserChartBySchool() {
             schoolUserBySchoolData = [];
             schoolUserBySchoolRoles = [];
 
-            select.innerHTML = '';
+            select.replaceChildren();
 
             const errorOption = document.createElement('option');
             errorOption.value = '';

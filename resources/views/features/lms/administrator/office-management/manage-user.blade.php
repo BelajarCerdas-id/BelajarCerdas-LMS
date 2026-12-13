@@ -332,6 +332,7 @@
                                                 class="w-full h-13 rounded-2xl border border-gray-200 pl-11 pr-12 outline-none 
                                                 text-sm focus:border-[#2563eb] focus:ring-4 focus:ring-blue-100 transition-all"
                                                 placeholder="Masukkan password"
+                                                autocomplete="new-password"
                                                 maxlength="16">
                                             <span id="error-password" class="text-red-500 font-bold text-xs pt-2"></span>
                                             <button type="button"

@@ -369,7 +369,7 @@
         var selected = sfaData.selectedRoles || ['*'];
         if (selected.indexOf('*') !== -1) return ['*'];
 
-        return selected.slice().sort(function (a, b) {
+        return selected.toSorted(function (a, b) {
             return sfaRoleRank(a) - sfaRoleRank(b);
         });
     }

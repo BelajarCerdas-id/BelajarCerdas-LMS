@@ -111,7 +111,7 @@ function getTkaTryoutResultPeriods(response) {
 }
 
 function sortTkaTryoutPeriods(periods) {
-    return [...periods].sort(function (a, b) {
+    return periods.toSorted(function (a, b) {
         const periodA = Number(a.period_number || a.number || 0);
         const periodB = Number(b.period_number || b.number || 0);
 
@@ -279,7 +279,7 @@ function renderTkaTryoutResultsPeriodSelector(periods) {
         return '';
     }
 
-    const sortedPeriods = [...periods].sort(function (a, b) {
+    const sortedPeriods = periods.toSorted(function (a, b) {
         const periodA = Number(a.period_number || a.number || 0);
         const periodB = Number(b.period_number || b.number || 0);
 
@@ -684,7 +684,7 @@ function getTkaTryoutBestSubject(period, sessions) {
         return '-';
     }
 
-    const bestSession = [...scoredSessions].sort(function (a, b) {
+    const bestSession = scoredSessions.toSorted(function (a, b) {
         return (
             getTkaTryoutSessionScore(b) -
             getTkaTryoutSessionScore(a)

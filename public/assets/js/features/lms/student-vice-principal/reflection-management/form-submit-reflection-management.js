@@ -131,7 +131,7 @@ function formSubmitReflectionManagement(search_year = null) {
                     </div>
                 `;
 
-                previewContainer.innerHTML = '';
+                previewContainer.replaceChildren();
 
                 return;
             }

@@ -444,9 +444,13 @@
 </div>
 
 <style>
+    .custom-scrollbar { scrollbar-color: #cbd5e1 transparent; scrollbar-width: thin; }
+    @supports not (scrollbar-color: auto) {
+    .custom-scrollbar { scrollbar-width: auto; }
     .custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    }
 </style>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -575,7 +579,7 @@
         document.getElementById('detailMateriTanggal').innerText = 'Dirilis pada: ' + tanggal;
         
         const container = document.getElementById('materiPreviewContainer');
-        container.innerHTML = ''; 
+        container.replaceChildren(); 
 
         if (fileUrl && fileUrl.trim() !== '') {
             if(fileUrl.toLowerCase().endsWith('.mp4') || fileUrl.toLowerCase().endsWith('.webm')) {
@@ -719,7 +723,7 @@
         } else {
             previewSection.classList.add('hidden'); previewSection.classList.remove('flex');
             gradingSection.classList.remove('w-5/12'); gradingSection.classList.add('w-full');
-            iframeContainer.innerHTML = '';
+            iframeContainer.replaceChildren();
         }
 
         openSpecificModal('nilaiTugasModal');

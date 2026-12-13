@@ -182,7 +182,7 @@ function renderTkaTryoutScheduleTimeline(periods) {
         });
 
         if (Array.isArray(period.sessions) && period.sessions.length > 0) {
-            const sortedSessions = [...period.sessions].sort(function (a, b) {
+            const sortedSessions = period.sessions.toSorted(function (a, b) {
                 const dateA = a.session_date || '';
                 const dateB = b.session_date || '';
 
